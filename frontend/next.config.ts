@@ -13,9 +13,10 @@ const deploymentId =
 
 const nextConfig: NextConfig = {
   deploymentId,
+  poweredByHeader: false,
   async headers() {
     return [
-      { source: "/:path*", headers: [{key:"X-Content-Type-Options",value:"nosniff"},{key:"Referrer-Policy",value:"strict-origin-when-cross-origin"},{key:"X-Frame-Options",value:"SAMEORIGIN"},{key:"Permissions-Policy",value:"camera=(self), microphone=(), geolocation=()"}] },
+      { source: "/:path*", headers: [{key:"X-Content-Type-Options",value:"nosniff"},{key:"Referrer-Policy",value:"strict-origin-when-cross-origin"},{key:"X-Frame-Options",value:"SAMEORIGIN"},{key:"Strict-Transport-Security",value:"max-age=31536000; includeSubDomains"},{key:"Content-Security-Policy",value:"base-uri 'self'; object-src 'none'; frame-ancestors 'self'"},{key:"Permissions-Policy",value:"camera=(self), microphone=(), geolocation=()"}] },
       { source: "/sw.js", headers: [{key:"Cache-Control",value:"no-cache, no-store, must-revalidate"},{key:"Service-Worker-Allowed",value:"/"}] },
       { source: "/manifest.json", headers: [{key:"Cache-Control",value:"no-cache"}] },
     ];

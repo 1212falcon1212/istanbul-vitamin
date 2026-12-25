@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
-import { formatPrice, formatDate } from "@/lib/utils";
+import { formatPrice } from "@/lib/utils";
 
 interface ReportStats {
   revenue: number;
@@ -38,7 +37,6 @@ const sourceLabels: Record<string, string> = {
 };
 
 export default function ReportsPage() {
-  const router = useRouter();
 
   const today = new Date();
   const thirtyDaysAgo = new Date(today);

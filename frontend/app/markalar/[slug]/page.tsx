@@ -1,59 +1,20 @@
-"use client";
-
-import { useEffect, useState, use } from "react";
 import Image from "next/image";
+import { notFound } from "next/navigation";
 import type { Brand } from "@/types";
-import { api } from "@/lib/api";
+import { fetchEntity } from "@/lib/fetch-api";
+import { fetchInitialListing } from "@/lib/listing";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
 import ProductListing from "@/components/product/ProductListing";
-import Spinner from "@/components/ui/Spinner";
 
 type Props = { params: Promise<{ slug: string }> };
 
-export default function BrandDetailPage({ params }: Props) {
-  const { slug } = use(params);
-
-  const [brand, setBrand] = useState<Brand | null>(null);
-  const [brandLoading, setBrandLoading] = useState(true);
-
-  useEffect(() => {
-    setBrandLoading(true);
-    api
-      .get<Brand | { brand: Brand }>(`/brands/${slug}`)
-      .then((res) => {
-        const raw = res.data as Brand | { brand?: Brand } | undefined;
-        const b = raw && "brand" in raw ? raw.brand : (raw as Brand | undefined);
-        setBrand(b ?? null);
-      })
-      .catch(() => setBrand(null))
-      .finally(() => setBrandLoading(false));
-  }, [slug]);
-
-  if (brandLoading) {
-    return (
-      <div className="flex flex-col min-h-screen">
-        <Header />
-        <main className="flex-1 flex items-center justify-center">
-          <Spinner size="lg" />
-        </main>
-        <Footer />
-      </div>
-    );
-  }
-
-  if (!brand) {
-    return (
-      <div className="flex flex-col min-h-screen">
-        <Header />
-        <main className="flex-1 flex flex-col items-center justify-center py-20">
-          <p className="text-text-secondary text-lg">Marka bulunamadı.</p>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
+export default async function BrandDetailPage({ params }: Props) {
+  const { slug } = await params;
+  const brand = await fetchEntity<Brand>(`/brands/${encodeURIComponent(decodeURIComponent(slug))}`);
+  if (!brand) notFound();
+  const initial = await fetchInitialListing({ brand_id: brand.id });
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -93,6 +54,8 @@ export default function BrandDetailPage({ params }: Props) {
           </div>
 
           <ProductListing
+            key={brand.id}
+            initial={initial}
             locked={{ brand_id: brand.id }}
             showBrandFilter={false}
           />

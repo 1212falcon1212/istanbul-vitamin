@@ -1,8 +1,10 @@
 package services
 
 import (
+	"cmp"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/istanbulvitamin/backend/internal/models"
@@ -32,21 +34,103 @@ func NewSearchService(db *gorm.DB) *SearchService {
 
 const meiliIndex = "istanbulvitamin_products"
 
+// SearchParams arama sayfasının filtreleridir. SortBy boşsa alaka sırası korunur.
+type SearchParams struct {
+	Query         string
+	Page, PerPage int
+	BrandID       uint64
+	SortBy        string
+}
+
+// SearchBrand eşleşen ürünlerin markasıdır; sayı marka filtresinden önceki sonuçlara aittir.
+type SearchBrand struct {
+	ID    uint64 `json:"id"`
+	Name  string `json:"name"`
+	Count int64  `json:"count"`
+}
+
+type SearchResult struct {
+	Products []models.Product
+	Brands   []SearchBrand
+	Total    int64
+}
+
+// searchMaxHits Meilisearch'ün varsayılan maxTotalHits sınırıdır.
+const searchMaxHits = 1000
+
 // Search Meilisearch üzerinden tam metin arama yapar, başarısız olursa DB LIKE'a düşer.
 //
 // Önemli: Meili erişilebilir ama index boşsa (prod'da hiç indexlenmemişse)
 // 0 sonuç dönüyor ve eskiden DB fallback'i çalışmıyordu — ürünler DB'de var
-// olduğu halde site "sonuç yok" gösteriyordu. total==0 ise DB'ye düşüyoruz.
-func (s *SearchService) Search(query string, page, perPage int) ([]models.Product, int64, error) {
-	if query == "" {
-		return []models.Product{}, 0, nil
+// olduğu halde site "sonuç yok" gösteriyordu. Sonuç yoksa DB'ye düşüyoruz.
+func (s *SearchService) Search(params SearchParams) (SearchResult, error) {
+	params.Query = strings.TrimSpace(params.Query)
+	if params.Query == "" {
+		return SearchResult{Products: []models.Product{}, Brands: []SearchBrand{}}, nil
 	}
+	if hits, ok := s.meiliMatches(params.Query); ok && len(hits) > 0 {
+		return s.pageOfHits(hits, params)
+	}
+	return s.searchDB(params)
+}
 
-	if products, total, ok := s.searchMeili(query, page, perPage); ok && total > 0 {
-		s.backfillProductImages(products)
-		return products, total, nil
+// pageOfHits bütün eşleşmeleri filtreleyip sıralar, yalnız istenen sayfayı DB'den okur.
+// Fiyat ve stok böylece index'ten değil güncel kayıttan gelir.
+func (s *SearchService) pageOfHits(hits []meiliDoc, params SearchParams) (SearchResult, error) {
+	res := SearchResult{Products: []models.Product{}, Brands: []SearchBrand{}}
+	position := map[uint64]int{}
+	matched := make([]meiliDoc, 0, len(hits))
+	for _, hit := range hits {
+		if hit.BrandID > 0 {
+			i, ok := position[hit.BrandID]
+			if !ok {
+				i = len(res.Brands)
+				position[hit.BrandID] = i
+				res.Brands = append(res.Brands, SearchBrand{ID: hit.BrandID, Name: hit.BrandName})
+			}
+			res.Brands[i].Count++
+		}
+		if params.BrandID == 0 || hit.BrandID == params.BrandID {
+			matched = append(matched, hit)
+		}
 	}
-	return s.searchDB(query, page, perPage)
+	slices.SortFunc(res.Brands, func(a, b SearchBrand) int { return cmp.Compare(a.Name, b.Name) })
+	switch params.SortBy {
+	case "price_asc":
+		slices.SortStableFunc(matched, func(a, b meiliDoc) int { return cmp.Compare(a.Price, b.Price) })
+	case "price_desc":
+		slices.SortStableFunc(matched, func(a, b meiliDoc) int { return cmp.Compare(b.Price, a.Price) })
+	}
+	res.Total = int64(len(matched))
+	from := min(utils.GetOffset(params.Page, params.PerPage), len(matched))
+	page := matched[from:min(from+params.PerPage, len(matched))]
+	if len(page) == 0 {
+		return res, nil
+	}
+	ids := make([]uint64, len(page))
+	for i, hit := range page {
+		ids[i] = hit.ID
+	}
+	var rows []models.Product
+	if err := withCardData(s.db).Where("is_active = ? AND id IN ?", true, ids).Find(&rows).Error; err != nil {
+		return res, errors.New("arama yapılırken bir hata oluştu")
+	}
+	byID := make(map[uint64]models.Product, len(rows))
+	for _, p := range rows {
+		byID[p.ID] = p
+	}
+	for _, id := range ids {
+		if p, ok := byID[id]; ok {
+			res.Products = append(res.Products, p)
+		}
+	}
+	return res, nil
+}
+
+func withCardData(db *gorm.DB) *gorm.DB {
+	return db.Preload("Brand").Preload("Images", func(db *gorm.DB) *gorm.DB {
+		return db.Order("product_images.sort_order ASC")
+	})
 }
 
 // Autocomplete hızlı öneri — Meili kullanır, yoksa DB'ye düşer.
@@ -125,22 +209,27 @@ type meiliDoc struct {
 	ImageURL         string  `json:"image_url"`
 }
 
-func (s *SearchService) searchMeili(query string, page, perPage int) ([]models.Product, int64, bool) {
+// meiliMatches eşleşen bütün ürünleri alaka sırasıyla, yalnız filtre alanlarıyla döner.
+func (s *SearchService) meiliMatches(query string) ([]meiliDoc, bool) {
 	if s.meili == nil {
-		return nil, 0, false
+		return nil, false
 	}
-	idx := s.meili.Index(meiliIndex)
-	offset := int64(utils.GetOffset(page, perPage))
-	res, err := idx.Search(query, &meilisearch.SearchRequest{
-		Limit:  int64(perPage),
-		Offset: offset,
-		Filter: "is_active = true AND stock > 0 AND price > 1",
+	res, err := s.meili.Index(meiliIndex).Search(query, &meilisearch.SearchRequest{
+		Limit:                searchMaxHits,
+		Filter:               "is_active = true AND stock > 0 AND price > 1",
+		AttributesToRetrieve: []string{"id", "price", "brand_id", "brand_name"},
 	})
 	if err != nil {
-		return nil, 0, false
+		return nil, false
 	}
-	products := meiliHitsToProducts(res.Hits)
-	return products, res.EstimatedTotalHits, true
+	out := make([]meiliDoc, 0, len(res.Hits))
+	for _, hit := range res.Hits {
+		var doc meiliDoc
+		if hit.DecodeInto(&doc) == nil && doc.ID > 0 {
+			out = append(out, doc)
+		}
+	}
+	return out, true
 }
 
 func (s *SearchService) autocompleteMeili(query string, limit int) ([]models.Product, bool) {
@@ -203,72 +292,58 @@ func meiliHitsToProducts(hits meilisearch.Hits) []models.Product {
 // DB fallback
 // -----------------------------------------------------
 
-func (s *SearchService) searchDB(query string, page, perPage int) ([]models.Product, int64, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return []models.Product{}, 0, nil
+// searchDB, FULLTEXT'in kısa sorgularda (<3 karakter) ya da index yokken
+// çalışmadığı durumlarda LIKE'a düşer.
+func (s *SearchService) searchDB(params SearchParams) (SearchResult, error) {
+	const match = "MATCH(name, short_description) AGAINST(? IN NATURAL LANGUAGE MODE)"
+	if len([]rune(params.Query)) >= fulltextMinLen {
+		res, err := s.runDBSearch(params, func(db *gorm.DB) *gorm.DB { return db.Where(match, params.Query) },
+			gorm.Expr(match+" DESC, sold_count DESC, id DESC", params.Query))
+		if err == nil && res.Total > 0 {
+			return res, nil
+		}
 	}
-
-	// Kısa sorgular FULLTEXT minimum token uzunluğunun altında — LIKE fallback.
-	if len([]rune(query)) < fulltextMinLen {
-		return s.searchDBLike(query, page, perPage)
-	}
-
-	var products []models.Product
-	var total int64
-
-	dbQuery := s.db.Model(&models.Product{}).
-		Where("is_active = ?", true).
-		Where("MATCH(name, short_description) AGAINST(? IN NATURAL LANGUAGE MODE)", query)
-
-	// FULLTEXT index prod'da bazen mevcut değil (eski schema, partial migration).
-	// MATCH AGAINST hata verirse DB tamamen geri dönmesin — LIKE fallback'ine düş.
-	if err := dbQuery.Count(&total).Error; err != nil {
-		return s.searchDBLike(query, page, perPage)
-	}
-	offset := utils.GetOffset(page, perPage)
-	err := dbQuery.
-		Preload("Brand").
-		Preload("Images", func(db *gorm.DB) *gorm.DB {
-			return db.Order("product_images.sort_order ASC")
-		}).
-		Order(gorm.Expr("MATCH(name, short_description) AGAINST(? IN NATURAL LANGUAGE MODE) DESC, sold_count DESC", query)).
-		Offset(offset).
-		Limit(perPage).
-		Find(&products).Error
+	term := "%" + params.Query + "%"
+	res, err := s.runDBSearch(params, func(db *gorm.DB) *gorm.DB {
+		return db.Where("(products.name LIKE ? OR products.short_description LIKE ?)", term, term)
+	}, "sold_count DESC, products.name ASC, products.id DESC")
 	if err != nil {
-		return s.searchDBLike(query, page, perPage)
+		return res, errors.New("arama yapılırken bir hata oluştu")
 	}
-	return products, total, nil
+	return res, nil
 }
 
-// searchDBLike, FULLTEXT için çok kısa (<3 karakter) sorgularda LIKE ile fallback arama yapar.
-func (s *SearchService) searchDBLike(query string, page, perPage int) ([]models.Product, int64, error) {
-	var products []models.Product
-	var total int64
-	searchTerm := "%" + query + "%"
-
-	dbQuery := s.db.Model(&models.Product{}).
-		Where("is_active = ?", true).
-		Where("(name LIKE ? OR short_description LIKE ?)", searchTerm, searchTerm)
-
-	if err := dbQuery.Count(&total).Error; err != nil {
-		return nil, 0, errors.New("arama sonuçları sayılırken bir hata oluştu")
+func (s *SearchService) runDBSearch(params SearchParams, match func(*gorm.DB) *gorm.DB, relevance interface{}) (SearchResult, error) {
+	res := SearchResult{Products: []models.Product{}, Brands: []SearchBrand{}}
+	matching := func() *gorm.DB {
+		return match(s.db.Model(&models.Product{}).Where("products.is_active = ?", true))
 	}
-	offset := utils.GetOffset(page, perPage)
-	err := dbQuery.
-		Preload("Brand").
-		Preload("Images", func(db *gorm.DB) *gorm.DB {
-			return db.Order("product_images.sort_order ASC")
-		}).
-		Order("sold_count DESC, name ASC").
-		Offset(offset).
-		Limit(perPage).
-		Find(&products).Error
-	if err != nil {
-		return nil, 0, errors.New("arama yapılırken bir hata oluştu")
+	if err := s.db.Model(&models.Brand{}).
+		Select("brands.id, brands.name, COUNT(*) AS count").
+		Joins("JOIN (?) AS hits ON hits.brand_id = brands.id", matching().Select("products.brand_id")).
+		Group("brands.id, brands.name").Order("brands.name ASC").Scan(&res.Brands).Error; err != nil {
+		return res, err
 	}
-	return products, total, nil
+	filtered := func() *gorm.DB {
+		if params.BrandID > 0 {
+			return matching().Where("products.brand_id = ?", params.BrandID)
+		}
+		return matching()
+	}
+	if err := filtered().Count(&res.Total).Error; err != nil {
+		return res, err
+	}
+	order := relevance
+	switch params.SortBy {
+	case "price_asc":
+		order = "products.price ASC, products.id DESC"
+	case "price_desc":
+		order = "products.price DESC, products.id DESC"
+	}
+	err := withCardData(filtered()).Order(order).
+		Offset(utils.GetOffset(params.Page, params.PerPage)).Limit(params.PerPage).
+		Find(&res.Products).Error
+	return res, err
 }
 
 func (s *SearchService) autocompleteDB(query string, limit int) ([]models.Product, error) {

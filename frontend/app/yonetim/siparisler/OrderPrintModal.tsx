@@ -115,7 +115,7 @@ export default function OrderPrintModal({
               <SummaryRow label="Kargo" value={formatPrice(order.shipping_cost)} />
               {order.discount_amount > 0 && <SummaryRow label="İndirim" value={`-${formatPrice(order.discount_amount)}`} positive />}
               {order.coupon_discount > 0 && <SummaryRow label="Kupon" value={`-${formatPrice(order.coupon_discount)}`} positive />}
-              <SummaryRow label="KDV" value={formatPrice(order.tax_amount)} />
+              <SummaryRow label={order.prices_include_tax ? "KDV (fiyata dahil)" : "KDV"} value={formatPrice(order.tax_amount)} />
               <div className="flex items-center justify-between border-t border-gray-300 pt-2 font-semibold text-gray-950">
                 <span>Toplam</span>
                 <span>{formatPrice(order.total)}</span>

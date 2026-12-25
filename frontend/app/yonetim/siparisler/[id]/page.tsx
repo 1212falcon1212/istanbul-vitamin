@@ -242,7 +242,7 @@ export default function OrderDetailPage() {
                   positive
                 />
               )}
-              <SummaryRow label="KDV" value={formatPrice(order.tax_amount)} />
+              <SummaryRow label={order.prices_include_tax ? "KDV (fiyata dahil)" : "KDV"} value={formatPrice(order.tax_amount)} />
               <div className="flex items-center justify-between pt-2 border-t border-border font-display">
                 <span className="text-text-primary">Toplam</span>
                 <span className="text-primary price text-lg">{formatPrice(order.total)}</span>

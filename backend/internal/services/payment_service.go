@@ -230,13 +230,16 @@ func (s *PaymentService) HandleCallback(data map[string]string) error {
 			return nil
 		}
 		if order.Status == "cancelled" || order.Status == "refunded" {
-			if status == "success" {
-				return errors.New("iptal edilmiş sipariş için ödeme bildirimi")
+			if status != "success" {
+				return nil
 			}
-			return nil
+			return recordPaymentForClosedOrder(tx, order, merchantOID, data["test_mode"] == "1")
 		}
 		if status == "failed" {
 			if err := NewOrderService(tx).cancelPending(order.ID, "PayTR ödeme başarısız", "system:paytr"); err != nil {
+				return err
+			}
+			if err := restoreCart(tx, order); err != nil {
 				return err
 			}
 			return tx.Model(&order).Update("payment_status", "failed").Error
@@ -264,6 +267,22 @@ func (s *PaymentService) HandleCallback(data map[string]string) error {
 		}
 		return nil
 	})
+}
+
+// recordPaymentForClosedOrder iptal edilmiş siparişe gelen parayı kaybetmez: ödemeyi
+// kaydeder ve siparişi yönetimin iade kuyruğuna koyar.
+func recordPaymentForClosedOrder(tx *gorm.DB, order models.Order, merchantOID string, test bool) error {
+	if test || strings.HasPrefix(merchantOID, "IVT") {
+		return tx.Model(&order).Update("payment_status", "test").Error
+	}
+	if err := tx.Model(&order).Updates(map[string]any{"payment_id": merchantOID, "payment_status": "paid", "payment_confirmed_at": time.Now()}).Error; err != nil {
+		return err
+	}
+	note := "Sipariş iptal edildikten sonra kart ödemesi alındı; iade edilmeli"
+	if err := tx.Create(&models.OrderStatusHistory{OrderID: order.ID, OldStatus: order.Status, NewStatus: order.Status, Note: note, ChangedBy: "system:paytr"}).Error; err != nil {
+		return err
+	}
+	return queueRefund(tx, order, note)
 }
 
 // GetInstallments PayTR uzerinden taksit seceneklerini sorgular.

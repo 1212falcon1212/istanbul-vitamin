@@ -163,12 +163,16 @@ func (s *CouponService) Delete(id uint64) error {
 	return nil
 }
 
-// IncrementUsage kuponun kullanim sayisini arttirir.
-func (s *CouponService) IncrementUsage(id uint64) error {
-	result := s.db.Model(&models.Coupon{}).Where("id = ?", id).
+// claim kupon hakkını sipariş işlemiyle birlikte ve limiti aşmadan harcar.
+func (s *CouponService) claim(id uint64) error {
+	res := s.db.Model(&models.Coupon{}).
+		Where("id = ? AND (usage_limit IS NULL OR usage_count < usage_limit)", id).
 		UpdateColumn("usage_count", gorm.Expr("usage_count + 1"))
-	if result.Error != nil {
+	if res.Error != nil {
 		return errors.New("kupon kullanım sayısı güncellenirken bir hata oluştu")
+	}
+	if res.RowsAffected == 0 {
+		return errors.New("bu kuponun kullanım limiti dolmuş")
 	}
 	return nil
 }

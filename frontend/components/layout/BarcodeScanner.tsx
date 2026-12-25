@@ -22,6 +22,9 @@ export default function BarcodeScanner({ onClose }: { onClose: () => void }) {
   const [retry, setRetry] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+
   useEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
@@ -123,9 +126,6 @@ export default function BarcodeScanner({ onClose }: { onClose: () => void }) {
     void start();
     return () => { active = false; stopCamera(); };
   }, [attempt, router]);
-
-  const closeRef = useRef(onClose);
-  useEffect(() => { closeRef.current = onClose; }, [onClose]);
 
   return <dialog ref={dialog} onCancel={onClose} aria-label="Ürün barkodu okut" className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none bg-black p-0 text-white backdrop:bg-black">
     <div className="flex min-h-full flex-col items-center justify-center gap-4 p-4">

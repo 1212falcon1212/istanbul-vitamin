@@ -3,6 +3,8 @@
  * Does NOT use localStorage — safe for Server Components.
  */
 
+import type { Brand } from "@/types";
+
 const API_URL =
   process.env.API_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
@@ -24,6 +26,17 @@ export async function fetchAPI<T>(
   }
 }
 
+/**
+ * Tek bir kaydı getirir. Yalnız 404 "yok" sayılır; API'ye ulaşılamadığında hata fırlatır ki
+ * geçici bir kesinti sayfaların arama motorlarına 404 olarak görünmesine yol açmasın.
+ */
+export async function fetchEntity<T>(endpoint: string): Promise<T | null> {
+  const res = await fetch(`${API_URL}${endpoint}`, { cache: "no-store" });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`API ${res.status}: ${endpoint}`);
+  return unwrap(await res.json()) as T;
+}
+
 function unwrap(json: unknown): unknown {
   if (!json || typeof json !== "object") return json;
   const obj = json as Record<string, unknown>;
@@ -35,6 +48,17 @@ function unwrap(json: unknown): unknown {
     return (data as Record<string, unknown>)[keys[0]];
   }
   return data;
+}
+
+/** Bütün markalar; API tek istekte en çok 500 kayıt döndürür. */
+export async function fetchAllBrands(): Promise<Brand[] | null> {
+  const all: Brand[] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetchPaginatedAPI<Brand>(`/brands?per_page=500&page=${page}`, { revalidate: 300 });
+    if (!res) return null;
+    all.push(...res.data);
+    if (!res.data.length || page >= res.pagination.total_pages) return all;
+  }
 }
 
 export async function fetchPaginatedAPI<T>(

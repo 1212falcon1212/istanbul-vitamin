@@ -8,7 +8,7 @@ import DataTable, { type Column } from "@/components/admin/DataTable";
 import Pagination from "@/components/ui/Pagination";
 import { api } from "@/lib/api";
 import { formatPrice, formatDateShort, getOrderStatusLabel, getOrderStatusColor } from "@/lib/utils";
-import type { Order, OrderStatus, OrderSource, Pagination as PaginationType } from "@/types";
+import type { Order, OrderSource, Pagination as PaginationType } from "@/types";
 
 const statusOptions: { value: string; label: string }[] = [
   { value: "", label: "Tüm Durumlar" },

@@ -20,6 +20,11 @@ type Order struct {
 	TaxAmount      float64 `gorm:"type:decimal(10,2);default:0" json:"tax_amount"`
 	Total          float64 `gorm:"type:decimal(10,2);not null" json:"total"`
 
+	// ExpectedTotal, müşterinin ödeme ekranında gördüğü tutardır; saklanmaz.
+	ExpectedTotal *float64 `gorm:"-" json:"-"`
+	// PricesIncludeTax eski siparişlerde false: o kayıtlarda KDV fiyatın üstüne eklenmiştir.
+	PricesIncludeTax bool `gorm:"not null;default:false" json:"prices_include_tax"`
+
 	// Coupon
 	CouponCode     string  `gorm:"type:varchar(50)" json:"coupon_code,omitempty"`
 	CouponDiscount float64 `gorm:"type:decimal(10,2);default:0" json:"coupon_discount"`

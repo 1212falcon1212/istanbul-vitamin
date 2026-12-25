@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/istanbulvitamin/backend/internal/integrations/aras"
 	"github.com/istanbulvitamin/backend/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // CancellationService müşteri-tetiklenen iptal/iade taleplerinin orchestrator'ı.
@@ -21,12 +23,18 @@ import (
 type CancellationService struct {
 	db       *gorm.DB
 	orderSvc *OrderService
-	arasSvc  *aras.Service
+	arasSvc  cargoService
 	payment  *PaymentService
 }
 
+// cargoService aras.Service'in bu akışta kullanılan kısmıdır.
+type cargoService interface {
+	CancelShipment(ctx context.Context, orderID uint64) error
+	CreateReturnShipment(ctx context.Context, cancellationID uint64) error
+}
+
 // NewCancellationService yeni bir cancellation orchestrator'ı oluşturur.
-func NewCancellationService(db *gorm.DB, orderSvc *OrderService, arasSvc *aras.Service, payment *PaymentService) *CancellationService {
+func NewCancellationService(db *gorm.DB, orderSvc *OrderService, arasSvc cargoService, payment *PaymentService) *CancellationService {
 	return &CancellationService{db: db, orderSvc: orderSvc, arasSvc: arasSvc, payment: payment}
 }
 
@@ -53,63 +61,73 @@ func (s *CancellationService) RequestByCustomer(userID, orderID uint64, ctype, r
 	}
 
 	var order models.Order
-	if err := s.db.First(&order, orderID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("sipariş bulunamadı")
+	var cancellation *models.OrderCancellation
+	// Sipariş satırı kilitlenir; aynı anda gelen istekler ikinci bir talep açamaz.
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, orderID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("sipariş bulunamadı")
+			}
+			return errors.New("sipariş bilgisi alınamadı")
 		}
-		return nil, errors.New("sipariş bilgisi alınamadı")
-	}
-	if order.UserID == nil || *order.UserID != userID {
-		return nil, errors.New("bu sipariş size ait değil")
-	}
-
-	// Mevcut açık talep var mı?
-	var openCount int64
-	s.db.Model(&models.OrderCancellation{}).
-		Where("order_id = ? AND status IN ?", orderID, []string{"requested", "approved"}).
-		Count(&openCount)
-	if openCount > 0 {
-		return nil, errors.New("bu sipariş için açık bir iptal/iade talebi zaten var")
-	}
-
-	// İş kuralları:
-	// - cancel sadece pending veya shipped iken anlamlı
-	// - return sadece delivered iken anlamlı
-	switch order.Status {
-	case "pending":
-		if ctype != "cancel" {
-			return nil, errors.New("bekleyen sipariş için sadece iptal talebi açılabilir")
+		if order.UserID == nil || *order.UserID != userID {
+			return errors.New("bu sipariş size ait değil")
 		}
-	case "shipped":
-		if ctype != "cancel" {
-			return nil, errors.New("kargolanmış sipariş için iptal talebi açılabilir; teslim sonrası iade için 'iade' kullanın")
-		}
-	case "delivered":
-		if ctype != "return" {
-			return nil, errors.New("teslim edilmiş sipariş için iade talebi açılabilir")
-		}
-	default:
-		return nil, errors.New("bu siparişin mevcut durumu için iptal/iade açılamaz")
-	}
 
-	cancellation := &models.OrderCancellation{
-		OrderID:           orderID,
-		Type:              ctype,
-		Status:            "requested",
-		RefundStatus:      "pending",
-		Reason:            reason,
-		Note:              strings.TrimSpace(note),
-		RequestedByUserID: &userID,
-	}
-	refundAmount := order.Total
-	cancellation.RefundAmount = &refundAmount
+		// Mevcut açık talep var mı?
+		var openCount int64
+		if err := tx.Model(&models.OrderCancellation{}).
+			Where("order_id = ? AND status IN ?", orderID, []string{"requested", "approved"}).
+			Count(&openCount).Error; err != nil {
+			return errors.New("sipariş bilgisi alınamadı")
+		}
+		if openCount > 0 {
+			return errors.New("bu sipariş için açık bir iptal/iade talebi zaten var")
+		}
 
-	if err := s.db.Create(cancellation).Error; err != nil {
-		return nil, errors.New("talep kaydedilemedi")
+		// İş kuralları:
+		// - cancel sadece pending veya shipped iken anlamlı
+		// - return sadece delivered iken anlamlı
+		switch order.Status {
+		case "pending":
+			if ctype != "cancel" {
+				return errors.New("bekleyen sipariş için sadece iptal talebi açılabilir")
+			}
+		case "shipped":
+			if ctype != "cancel" {
+				return errors.New("kargolanmış sipariş için iptal talebi açılabilir; teslim sonrası iade için 'iade' kullanın")
+			}
+		case "delivered":
+			if ctype != "return" {
+				return errors.New("teslim edilmiş sipariş için iade talebi açılabilir")
+			}
+		default:
+			return errors.New("bu siparişin mevcut durumu için iptal/iade açılamaz")
+		}
+
+		cancellation = &models.OrderCancellation{
+			OrderID:           orderID,
+			Type:              ctype,
+			Status:            "requested",
+			RefundStatus:      "pending",
+			Reason:            reason,
+			Note:              strings.TrimSpace(note),
+			RequestedByUserID: &userID,
+		}
+		if order.PaymentStatus == "paid" {
+			cancellation.RefundAmount = &order.Total
+		}
+		if err := tx.Create(cancellation).Error; err != nil {
+			return errors.New("talep kaydedilemedi")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Pending + cancel → otomatik onay yolu (Aras yok, refund tetikle, stok iade et).
-	if order.Status == "pending" && ctype == "cancel" {
+	if order.Status == "pending" && ctype == "cancel" && order.ArasIntegrationCode == "" {
 		if err := s.autoApprovePendingCancel(cancellation, &order); err != nil {
 			// hata: talep "requested" kalır, admin manuel kapatabilir
 			return cancellation, fmt.Errorf("otomatik iptal akışı başarısız (talep oluşturuldu): %w", err)
@@ -124,108 +142,152 @@ func (s *CancellationService) autoApprovePendingCancel(cancellation *models.Orde
 	if err := s.orderSvc.CancelByCustomer(order.ID, "Müşteri talebi: "+cancellation.Reason); err != nil {
 		return err
 	}
-	now := time.Now()
-	updates := map[string]interface{}{
-		"status":     "completed",
-		"decided_at": &now,
+	if err := s.db.Model(cancellation).Updates(map[string]interface{}{"status": "completed", "decided_at": time.Now()}).Error; err != nil {
+		return err
 	}
-	// Refund yalnızca PaymentID set ise (yani PayTR ödemesi tamamlanmışsa).
-	if strings.TrimSpace(order.PaymentID) != "" && order.Total > 0 {
-		refundRef := fmt.Sprintf("CANCEL-%d", cancellation.ID)
-		processing := "processing"
-		updates["refund_status"] = processing
-		_ = s.db.Model(cancellation).Updates(updates).Error
-
-		res, refErr := s.payment.RefundPayment(order.ID, order.Total, refundRef)
-		finalUpdates := map[string]interface{}{}
-		if refErr != nil {
-			finalUpdates["refund_status"] = "failed"
-		} else {
-			finalUpdates["refund_status"] = "completed"
-			finalUpdates["paytr_refund_id"] = res.ReferenceNo
+	// Kart iadesi başarısız olsa da sipariş iptal edilmiştir; talep iade kuyruğunda kalır.
+	if hasCardPayment(order) {
+		if err := s.refundCard(cancellation, order); err != nil {
+			log.Printf("[iptal] kart iadesi başarısız: talep=%d err=%v", cancellation.ID, err)
 		}
-		return s.db.Model(cancellation).Updates(finalUpdates).Error
 	}
-	// Ödeme yok / dev mode — sadece status completed.
-	return s.db.Model(cancellation).Updates(updates).Error
+	return nil
 }
 
+func hasCardPayment(order *models.Order) bool { return strings.TrimSpace(order.PaymentID) != "" }
+
+// refundCard PayTR iadesini tek çağrıyla sınırlar: önce kaydı "processing" yapar,
+// bunu başaramayan ikinci istek PayTR'ye hiç gitmez.
+func (s *CancellationService) refundCard(cancellation *models.OrderCancellation, order *models.Order) error {
+	if cancellation.RefundAmount == nil || *cancellation.RefundAmount <= 0 {
+		return nil
+	}
+	claim := s.db.Model(&models.OrderCancellation{}).
+		Where("id = ? AND refund_status IN ?", cancellation.ID, []string{"pending", "failed"}).
+		UpdateColumn("refund_status", "processing")
+	if claim.Error != nil {
+		return claim.Error
+	}
+	if claim.RowsAffected == 0 {
+		return errors.New("bu iade tamamlanmış ya da işleniyor; PayTR panelinden kontrol edin")
+	}
+	res, err := s.payment.RefundPayment(order.ID, *cancellation.RefundAmount, fmt.Sprintf("CANCEL-%d", cancellation.ID))
+	if err != nil {
+		if dbErr := s.db.Model(cancellation).Update("refund_status", "failed").Error; dbErr != nil {
+			return errors.Join(err, dbErr)
+		}
+		return err
+	}
+	return s.db.Model(cancellation).Updates(map[string]interface{}{"refund_status": "completed", "paytr_refund_id": res.ReferenceNo}).Error
+}
+
+// CompleteRefund kuyrukta bekleyen iadeyi bitirir: kart ödemesini PayTR'den iade eder,
+// havalede ise yöneticinin parayı gönderdiğini kaydeder.
+func (s *CancellationService) CompleteRefund(adminID, cancellationID uint64) error {
+	var cancellation models.OrderCancellation
+	if err := s.db.Preload("Order").First(&cancellation, cancellationID).Error; err != nil {
+		return errors.New("talep bulunamadı")
+	}
+	order := cancellation.Order
+	if order == nil || cancellation.Status != "completed" || order.PaymentStatus != "paid" {
+		return errors.New("bu talep için bekleyen iade yok")
+	}
+	if hasCardPayment(order) {
+		return s.refundCard(&cancellation, order)
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&cancellation).Where("refund_status IN ?", []string{"pending", "failed"}).
+			Updates(map[string]interface{}{"refund_status": "completed", "paytr_refund_id": fmt.Sprintf("HAVALE-%d", cancellation.ID)})
+		if res.Error != nil {
+			return errors.New("iade kaydedilemedi")
+		}
+		if res.RowsAffected == 0 {
+			return errors.New("bu iade zaten tamamlanmış")
+		}
+		return tx.Create(&models.OrderStatusHistory{OrderID: order.ID, OldStatus: order.Status, NewStatus: order.Status,
+			Note: "Havale iadesi yönetici tarafından gönderildi", ChangedBy: fmt.Sprintf("admin:%d", adminID)}).Error
+	})
+}
+
+// approvalStaleAfter "approved" durumunda yarım kalmış talebin yeniden denenebileceği süredir;
+// Aras çağrılarının zaman aşımından uzundur.
+const approvalStaleAfter = 5 * time.Minute
+
 // ApproveByAdmin admin onayı ile akışı tamamlar.
-//   - cancel + shipped     → Aras CancelDispatch dene; başarılıysa status=cancelled, refund tetikle.
-//     Başarısız (999) ise status="completed" ama aras_cancel_succeeded=false; refund yine yap.
-//   - return + delivered  → Aras iade gönderimi oluştur (CreateReturnShipment), refund tetikle, status=refunded.
+//   - cancel, kargo iptal edilebildi → sipariş iptal, stok geri, refund.
+//   - cancel, irsaliye kesilmiş (999) → iade kargosu, sipariş refunded, refund.
+//   - return + delivered            → iade kargosu, sipariş refunded, refund.
+//
+// Aras hata verirse talep "requested" durumuna döner ve yeniden onaylanabilir.
 func (s *CancellationService) ApproveByAdmin(adminID, cancellationID uint64) error {
 	var cancellation models.OrderCancellation
 	if err := s.db.Preload("Order").First(&cancellation, cancellationID).Error; err != nil {
 		return errors.New("talep bulunamadı")
 	}
-	if cancellation.Status != "requested" {
-		return errors.New("sadece bekleyen talepler onaylanabilir")
-	}
 	if cancellation.Order == nil {
 		return errors.New("sipariş bağlantısı bozuk")
 	}
 	order := cancellation.Order
+	registered := order.Status == "pending" && order.ArasIntegrationCode != ""
+	isCancel := cancellation.Type == "cancel" && (order.Status == "shipped" || order.Status == "pending")
+	isReturn := cancellation.Type == "return" && order.Status == "delivered"
+	// Önceki denemede sipariş kapanmış, yalnızca talep kaydı yarım kalmış olabilir.
+	closed := order.Status == "cancelled" || order.Status == "refunded"
+	if !isCancel && !isReturn && !closed {
+		return errors.New("talep tipi/sipariş durumu uyumsuz")
+	}
 
 	now := time.Now()
-	approveUpdates := map[string]interface{}{
-		"status":              "approved",
-		"decided_by_admin_id": &adminID,
-		"decided_at":          &now,
+	claim := s.db.Model(&cancellation).
+		Where("(status = 'requested' OR (status = 'approved' AND updated_at < ?))", now.Add(-approvalStaleAfter)).
+		Updates(map[string]interface{}{"status": "approved", "decided_by_admin_id": &adminID, "decided_at": &now})
+	if claim.Error != nil {
+		return claim.Error
 	}
-	if err := s.db.Model(&cancellation).Updates(approveUpdates).Error; err != nil {
-		return err
+	if claim.RowsAffected == 0 {
+		return errors.New("sadece bekleyen talepler onaylanabilir")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// Aras tarafı
-	switch {
-	case cancellation.Type == "cancel" && order.Status == "shipped":
-		// CancelDispatch dene; 999 (irsaliye kesildi) — yine de iade akışına dön.
-		if err := s.arasSvc.CancelShipment(ctx, order.ID); err != nil {
-			if !errors.Is(err, aras.ErrCannotCancel) {
-				// gerçek hata — taleple birlikte log'la, devam etme
-				_ = s.db.Model(&cancellation).Update("refund_status", "failed").Error
-				return fmt.Errorf("aras cancel hatası: %w", err)
+	if !closed {
+		if err := s.closeOrder(ctx, &cancellation, order, registered, isReturn, fmt.Sprintf("admin:%d", adminID)); err != nil {
+			if dbErr := s.db.Model(&cancellation).Update("status", "requested").Error; dbErr != nil {
+				return errors.Join(err, dbErr)
 			}
-			// 999 — kargo yola çıktı, iadeye dönüştür
-			if err := s.arasSvc.CreateReturnShipment(ctx, cancellation.ID); err != nil {
-				return fmt.Errorf("aras iade kargosu oluşturulamadı: %w", err)
-			}
+			return err
 		}
-		// Sipariş statüsünü cancelled yap
-		_ = s.orderSvc.UpdateStatus(order.ID, "cancelled", "İptal: "+cancellation.Reason, fmt.Sprintf("admin:%d", adminID))
-	case cancellation.Type == "return" && order.Status == "delivered":
-		if err := s.arasSvc.CreateReturnShipment(ctx, cancellation.ID); err != nil {
-			return fmt.Errorf("aras iade kargosu oluşturulamadı: %w", err)
-		}
-		_ = s.orderSvc.MarkRefunded(order.ID, "İade: "+cancellation.Reason, fmt.Sprintf("admin:%d", adminID))
-	default:
-		return errors.New("talep tipi/sipariş durumu uyumsuz")
 	}
-
-	// PayTR refund
-	if cancellation.RefundAmount != nil && *cancellation.RefundAmount > 0 && strings.TrimSpace(order.PaymentID) != "" {
-		_ = s.db.Model(&cancellation).Update("refund_status", "processing").Error
-		refundRef := fmt.Sprintf("CANCEL-%d", cancellation.ID)
-		res, refErr := s.payment.RefundPayment(order.ID, *cancellation.RefundAmount, refundRef)
-		final := map[string]interface{}{
-			"status": "completed",
-		}
-		if refErr != nil {
-			final["refund_status"] = "failed"
-			_ = s.db.Model(&cancellation).Updates(final).Error
-			return fmt.Errorf("refund hatası: %w", refErr)
-		}
-		final["refund_status"] = "completed"
-		final["paytr_refund_id"] = res.ReferenceNo
-		return s.db.Model(&cancellation).Updates(final).Error
+	if err := s.db.Model(&cancellation).Update("status", "completed").Error; err != nil {
+		return err
 	}
+	if hasCardPayment(order) {
+		if err := s.refundCard(&cancellation, order); err != nil {
+			return fmt.Errorf("sipariş kapatıldı ancak kart iadesi başarısız, listeden yeniden deneyin: %w", err)
+		}
+	}
+	return nil
+}
 
-	// Refund tetiklenmediyse direkt completed
-	return s.db.Model(&cancellation).Update("status", "completed").Error
+// closeOrder kargo tarafını kapatır ve sipariş durumunu buna göre değiştirir.
+func (s *CancellationService) closeOrder(ctx context.Context, cancellation *models.OrderCancellation, order *models.Order, registered, isReturn bool, actor string) error {
+	needsReturn := isReturn
+	alreadyCancelled := order.ArasCancelSucceeded != nil && *order.ArasCancelSucceeded
+	if !isReturn && (order.Status == "shipped" || registered) && !alreadyCancelled {
+		if err := s.arasSvc.CancelShipment(ctx, order.ID); errors.Is(err, aras.ErrCannotCancel) {
+			needsReturn = true // irsaliye kesilmiş, mal yolda
+		} else if err != nil {
+			return fmt.Errorf("aras iptal hatası, talep beklemede: %w", err)
+		}
+	}
+	if !needsReturn {
+		return s.orderSvc.cancelUnshipped(order.ID, []string{"pending", "shipped"}, "İptal: "+cancellation.Reason, actor)
+	}
+	if err := s.arasSvc.CreateReturnShipment(ctx, cancellation.ID); err != nil {
+		return fmt.Errorf("aras iade kargosu oluşturulamadı, talep beklemede: %w", err)
+	}
+	return s.orderSvc.closeAsReturned(order.ID, "İade: "+cancellation.Reason, actor)
 }
 
 // RejectByAdmin admin talebi reddeder.
@@ -262,7 +324,7 @@ func (s *CancellationService) ListByCustomer(userID uint64) ([]models.OrderCance
 	return rows, nil
 }
 
-// ListPending admin kuyruğu — requested + approved durumdakileri döndürür.
+// ListPending admin kuyruğu — açık talepleri ve iadesi bekleyenleri döndürür.
 // statusFilter "all" ise tümü; aksi halde tek status.
 func (s *CancellationService) ListPending(statusFilter string, page, perPage int) ([]models.OrderCancellation, int64, error) {
 	if perPage <= 0 || perPage > 100 {
@@ -275,7 +337,9 @@ func (s *CancellationService) ListPending(statusFilter string, page, perPage int
 	if statusFilter != "" && statusFilter != "all" {
 		q = q.Where("status = ?", statusFilter)
 	} else {
-		q = q.Where("status IN ?", []string{"requested", "approved"})
+		// Tamamlanmış görünse de parası geri gönderilmemiş talepler kuyrukta kalır.
+		q = q.Where(`(status IN ('requested', 'approved') OR (status = 'completed' AND refund_status <> 'completed'
+			AND order_id IN (SELECT id FROM orders WHERE payment_status = 'paid')))`)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -284,7 +348,7 @@ func (s *CancellationService) ListPending(statusFilter string, page, perPage int
 	var rows []models.OrderCancellation
 	err := q.
 		Preload("Order", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, order_number, user_id, status, total, shipping_first_name, shipping_last_name, created_at")
+			return db.Select("id, order_number, user_id, status, total, payment_status, payment_method, shipping_first_name, shipping_last_name, created_at")
 		}).
 		Order("created_at DESC").
 		Offset((page - 1) * perPage).

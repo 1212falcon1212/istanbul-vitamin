@@ -43,7 +43,7 @@ type createProductRequest struct {
 	IsActive          *bool                     `json:"is_active"`
 	IsFeatured        bool                      `json:"is_featured"`
 	IsCampaign        bool                      `json:"is_campaign"`
-	TaxRate           float64                   `json:"tax_rate"`
+	TaxRate           *float64                  `json:"tax_rate"`
 	MetaTitle         string                    `json:"meta_title"`
 	MetaDescription   string                    `json:"meta_description"`
 	CategoryIDs       []uint64                  `json:"category_ids"`
@@ -197,6 +197,19 @@ func (h *ProductHandler) LookupBarcode(c *fiber.Ctx) error {
 	}
 }
 
+// Sitemap arama motorları için bütün aktif ürün adreslerini hafif biçimde döner.
+func (h *ProductHandler) Sitemap(c *fiber.Ctx) error {
+	const perPage = 5000
+	page := max(1, c.QueryInt("page", 1))
+	rows, total, err := h.service.SitemapEntries(page, perPage)
+	if err != nil {
+		return utils.InternalError(c)
+	}
+	pagination := &utils.Pagination{Page: page, PerPage: perPage, Total: total}
+	pagination.Calculate()
+	return utils.PaginatedSuccessResponse(c, rows, pagination)
+}
+
 // GetBySlug slug ile urun detayi dondurur.
 func (h *ProductHandler) GetBySlug(c *fiber.Ctx) error {
 	slug := c.Params("slug")
@@ -323,6 +336,14 @@ func (h *ProductHandler) Create(c *fiber.Ctx) error {
 		return utils.BadRequest(c, "Fiyat sıfırdan büyük olmalıdır")
 	}
 
+	taxRate := 20.0
+	if req.TaxRate != nil {
+		taxRate = *req.TaxRate
+	}
+	if taxRate < 0 || taxRate > 100 {
+		return utils.BadRequest(c, "KDV oranı 0 ile 100 arasında olmalıdır")
+	}
+
 	isActive := true
 	if req.IsActive != nil {
 		isActive = *req.IsActive
@@ -344,7 +365,7 @@ func (h *ProductHandler) Create(c *fiber.Ctx) error {
 		IsActive:          isActive,
 		IsFeatured:        req.IsFeatured,
 		IsCampaign:        req.IsCampaign,
-		TaxRate:           req.TaxRate,
+		TaxRate:           taxRate,
 		MetaTitle:         strings.TrimSpace(req.MetaTitle),
 		MetaDescription:   strings.TrimSpace(req.MetaDescription),
 	}
@@ -519,7 +540,12 @@ func (h *ProductHandler) Update(c *fiber.Ctx) error {
 	existing.IsActive = isActive
 	existing.IsFeatured = req.IsFeatured
 	existing.IsCampaign = req.IsCampaign
-	existing.TaxRate = req.TaxRate
+	if req.TaxRate != nil {
+		if *req.TaxRate < 0 || *req.TaxRate > 100 {
+			return utils.BadRequest(c, "KDV oranı 0 ile 100 arasında olmalıdır")
+		}
+		existing.TaxRate = *req.TaxRate
+	}
 	existing.MetaTitle = strings.TrimSpace(req.MetaTitle)
 	existing.MetaDescription = strings.TrimSpace(req.MetaDescription)
 

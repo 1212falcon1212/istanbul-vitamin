@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
 import { formatDate, cn } from "@/lib/utils";
@@ -23,7 +22,6 @@ const emptyCampaign: Omit<Campaign, "id"> = {
 };
 
 export default function CampaignsPage() {
-  const router = useRouter();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

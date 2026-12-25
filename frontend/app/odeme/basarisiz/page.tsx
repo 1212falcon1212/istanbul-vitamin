@@ -47,7 +47,7 @@ function BasarisizInner() {
               </h1>
               <p className="text-text-secondary max-w-md mx-auto">
                 Bir sorun oluştu ve işleminiz tamamlanamadı. Hesabınızdan ücret
-                tahsil edilmedi; tekrar deneyebilirsiniz.
+                tahsil edilmediyse ürünleriniz sepetinize geri eklenir; tekrar deneyebilirsiniz.
               </p>
             </div>
 

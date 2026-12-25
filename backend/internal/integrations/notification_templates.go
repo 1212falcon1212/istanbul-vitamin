@@ -14,6 +14,7 @@ type OrderMail struct {
 	Total                                                                             float64
 	Items                                                                             []OrderMailItem
 	Subtotal, Shipping, Discount, Tax                                                 float64
+	TaxIncluded                                                                       bool
 	PaymentMethod, PaymentStatus, CardLastFour, Address, Recipient, City, InvoiceType string
 }
 
@@ -34,7 +35,7 @@ func EventCopy(kind string) (string, string) {
 	case "refunded":
 		return "Siparişiniz iade durumuna alındı", "Siparişinizin iade kaydı güncellendi. Bu mesaj ücretin hesabınıza geçtiği anlamına gelmez."
 	case "refund_completed":
-		return "Ücret iadeniz işleme alındı", "Ödeme kuruluşu ücret iadesini onayladı. Hesabınıza yansıma süresi bankanıza bağlıdır."
+		return "Ücret iadeniz işleme alındı", "Ücret iadeniz gönderildi. Hesabınıza yansıma süresi bankanıza bağlıdır."
 	case "return_requested":
 		return "İade talebiniz alındı", "İade talebiniz incelemeye alındı. Sonucu ve iade kargosu bilgilerini hesabınızdan takip edebilirsiniz."
 	case "return_approved":
@@ -90,7 +91,7 @@ type OrderMailItem struct {
 }
 
 func OrderMailFromOrder(o models.Order, siteURL string) OrderMail {
-	d := OrderMail{Number: o.OrderNumber, Name: o.ShippingFirstName, Tracking: o.TrackingNumber, Company: o.CargoCompany, URL: strings.TrimRight(siteURL, "/") + fmt.Sprintf("/hesabim/siparisler/%d", o.ID), Total: o.Total, Subtotal: o.Subtotal, Shipping: o.ShippingCost, Discount: o.DiscountAmount + o.CouponDiscount, Tax: o.TaxAmount, PaymentMethod: o.PaymentMethod, PaymentStatus: o.PaymentStatus, CardLastFour: o.PaymentCardLastFour, Address: o.ShippingAddress, Recipient: strings.TrimSpace(o.ShippingFirstName + " " + o.ShippingLastName), City: strings.TrimSpace(o.ShippingDistrict + " / " + o.ShippingCity), InvoiceType: o.InvoiceType}
+	d := OrderMail{Number: o.OrderNumber, Name: o.ShippingFirstName, Tracking: o.TrackingNumber, Company: o.CargoCompany, URL: strings.TrimRight(siteURL, "/") + fmt.Sprintf("/hesabim/siparisler/%d", o.ID), Total: o.Total, Subtotal: o.Subtotal, Shipping: o.ShippingCost, Discount: o.DiscountAmount + o.CouponDiscount, Tax: o.TaxAmount, TaxIncluded: o.PricesIncludeTax, PaymentMethod: o.PaymentMethod, PaymentStatus: o.PaymentStatus, CardLastFour: o.PaymentCardLastFour, Address: o.ShippingAddress, Recipient: strings.TrimSpace(o.ShippingFirstName + " " + o.ShippingLastName), City: strings.TrimSpace(o.ShippingDistrict + " / " + o.ShippingCity), InvoiceType: o.InvoiceType}
 	for _, item := range o.Items {
 		d.Items = append(d.Items, OrderMailItem{Name: item.ProductName, Image: mailImageURL(item.ProductImage, siteURL), SKU: item.ProductSKU, Quantity: item.Quantity, UnitPrice: item.UnitPrice, Total: item.TotalPrice})
 	}
@@ -145,10 +146,13 @@ func orderDetails(d OrderMail) string {
 	} else {
 		row("Kargo", formatTRY(d.Shipping)+" TL")
 	}
-	if d.Tax > 0 {
+	if d.Tax > 0 && !d.TaxIncluded {
 		row("Vergi", formatTRY(d.Tax)+" TL")
 	}
 	row("<strong>Genel toplam</strong>", "<strong>"+formatTRY(d.Total)+" TL</strong>")
+	if d.Tax > 0 && d.TaxIncluded {
+		row("Fiyata dahil ürün KDV’si", formatTRY(d.Tax)+" TL")
+	}
 	b.WriteString(`</table>`)
 	method := "Kredi / Banka Kartı"
 	if d.PaymentMethod == "bank_transfer" {

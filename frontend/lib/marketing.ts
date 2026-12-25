@@ -66,6 +66,8 @@ export function configureTracking(value: TrackingConfig) {
   if (!id) return;
   window.dataLayer = window.dataLayer || [];
   window.gtag = function () {
+    // gtag.js düz dizi değil, gerçek bir Arguments nesnesi bekler.
+    // eslint-disable-next-line prefer-rest-params
     window.dataLayer!.push(arguments);
   };
   window.gtag("consent", "default", {

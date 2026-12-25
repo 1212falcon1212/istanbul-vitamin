@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/istanbulvitamin/backend/internal/integrations"
 	"github.com/istanbulvitamin/backend/internal/models"
@@ -232,6 +233,25 @@ func (s *ProductService) GetByID(id uint64) (*models.Product, error) {
 	return &product, nil
 }
 
+// SitemapEntry site haritası satırıdır; ürünün tamamını taşımaz.
+type SitemapEntry struct {
+	Slug      string    `json:"slug"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// SitemapEntries aktif ürün adreslerini sabit sırayla sayfa sayfa döner.
+func (s *ProductService) SitemapEntries(page, perPage int) ([]SitemapEntry, int64, error) {
+	query := s.db.Model(&models.Product{}).Where("is_active = ?", true)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := []SitemapEntry{}
+	err := query.Select("slug, updated_at").Order("id ASC").
+		Offset(utils.GetOffset(page, perPage)).Limit(perPage).Find(&rows).Error
+	return rows, total, err
+}
+
 // Create yeni urun olusturur (kategoriler ve etiketlerle birlikte).
 func (s *ProductService) Create(product *models.Product, categoryIDs []uint64, primaryCategoryID *uint64, tags []string) error {
 	product.Slug = utils.Slugify(product.Name)
@@ -243,8 +263,14 @@ func (s *ProductService) Create(product *models.Product, categoryIDs []uint64, p
 	}
 	product.Slug = slug
 
+	// GORM, sıfır değerli alanların yerine kolon varsayılanını yazar: %0 KDV %20'ye,
+	// pasif ürün aktife dönerdi.
+	explicit := map[string]interface{}{"tax_rate": product.TaxRate, "is_active": product.IsActive}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(product).Error; err != nil {
+			return errors.New("ürün oluşturulurken bir hata oluştu")
+		}
+		if err := tx.Model(product).UpdateColumns(explicit).Error; err != nil {
 			return errors.New("ürün oluşturulurken bir hata oluştu")
 		}
 

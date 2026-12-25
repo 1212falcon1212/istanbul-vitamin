@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"log"
 	"strconv"
 	"strings"
@@ -15,14 +16,12 @@ import (
 )
 
 type OrderHandler struct {
-	service       *services.OrderService
-	couponService *services.CouponService
+	service *services.OrderService
 }
 
 func NewOrderHandler() *OrderHandler {
 	return &OrderHandler{
-		service:       services.NewOrderService(database.DB),
-		couponService: services.NewCouponService(database.DB),
+		service: services.NewOrderService(database.DB),
 	}
 }
 
@@ -59,6 +58,8 @@ type createOrderRequest struct {
 	CustomerNote   string `json:"customer_note"`
 	CouponCode     string `json:"coupon_code"`
 	ShippingMethod string `json:"shipping_method"`
+	// ExpectedTotal ekranda gösterilen toplam; sunucununkinden farklıysa sipariş açılmaz.
+	ExpectedTotal *float64 `json:"expected_total"`
 }
 
 type updateStatusRequest struct {
@@ -204,40 +205,14 @@ func (h *OrderHandler) Create(c *fiber.Ctx) error {
 		PaymentMethod:  req.PaymentMethod,
 		CustomerNote:   strings.TrimSpace(req.CustomerNote),
 		ShippingMethod: normalizeShippingMethod(req.ShippingMethod),
-	}
-
-	// Kupon dogrulama
-	if req.CouponCode != "" {
-		// Sepetten siparis tutarini hesapla (service icerisinde de yapilacak ama kupon dogrulamasi icin burada da lazim)
-		cartService := services.NewCartService(database.DB)
-		cart, err := cartService.GetCartWithDetails(req.CartID)
-		if err != nil {
-			return utils.BadRequest(c, err.Error())
-		}
-
-		var orderAmount float64
-		for _, item := range cart.Items {
-			if item.Variant != nil {
-				orderAmount += item.Variant.Price * float64(item.Quantity)
-			} else if item.Product != nil {
-				orderAmount += item.Product.Price * float64(item.Quantity)
-			}
-		}
-
-		coupon, discount, err := h.couponService.Validate(req.CouponCode, orderAmount, &userID)
-		if err != nil {
-			return utils.BadRequest(c, err.Error())
-		}
-
-		order.CouponCode = coupon.Code
-		order.CouponDiscount = discount
-		order.DiscountAmount = discount
-
-		// Kupon kullanimini artir
-		defer h.couponService.IncrementUsage(coupon.ID)
+		CouponCode:     strings.TrimSpace(req.CouponCode),
+		ExpectedTotal:  req.ExpectedTotal,
 	}
 
 	if err := h.service.Create(order, req.CartID); err != nil {
+		if errors.Is(err, services.ErrTotalChanged) {
+			return utils.ErrorResponse(c, fiber.StatusConflict, err.Error())
+		}
 		return utils.BadRequest(c, err.Error())
 	}
 
@@ -373,15 +348,12 @@ func (h *OrderHandler) RegenerateInvoice(c *fiber.Ctx) error {
 	return utils.SuccessMessageResponse(c, "Fatura yeniden oluşturuldu")
 }
 
-// normalizeShippingMethod boş veya bilinmeyen değeri "standard" yapar.
+// normalizeShippingMethod sitede sunulmayan her değeri "standard" yapar.
 func normalizeShippingMethod(v string) string {
-	v = strings.ToLower(strings.TrimSpace(v))
-	switch v {
-	case "standard", "express", "same_day", "pickup":
-		return v
-	default:
-		return "standard"
+	if strings.EqualFold(strings.TrimSpace(v), "express") {
+		return "express"
 	}
+	return "standard"
 }
 
 // PurchaseMeasurement returns only an owned order's paid, non-test measurement.

@@ -1,6 +1,5 @@
 "use client";
 import { useHomeContent } from "@/lib/use-home-content";
-import { safeContentLink } from "@/lib/home-content";
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";

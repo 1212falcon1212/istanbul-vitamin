@@ -1,16 +1,11 @@
 "use client";
 import { useHomeContent } from "@/lib/use-home-content";
-import { safeContentLink } from "@/lib/home-content";
 
 import { useEffect, useRef, useState } from "react";
 import type { ProductCardData } from "@/types";
 import ProductCard from "@/components/product/ProductCard";
 
-const tabs = [
-  { id: "new", label: "Yeni Gelenler" },
-  { id: "best", label: "Çok Satanlar" },
-] as const;
-type Tab = (typeof tabs)[number]["id"];
+type Tab = "new" | "best";
 
 export default function ProductSelection({
   newArrivals,

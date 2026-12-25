@@ -37,12 +37,17 @@ export default function PWA() {
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
     setStandalone(isApp);
     try {
-      setOpen(!isApp && !localStorage.getItem("iv-pwa-dismissed-v1"));
       setSubscribed(localStorage.getItem("iv-push-enabled") === "1");
       setMarketing(localStorage.getItem("iv-push-marketing") === "1");
-    } catch {
-      setOpen(!isApp);
-    }
+    } catch {}
+    // İlk bakışta ürünlerin üstünü kapatmasın: ziyaretçi bir süre gezdikten sonra öner.
+    const offerTimer = setTimeout(() => {
+      let dismissed = false;
+      try {
+        dismissed = Boolean(localStorage.getItem("iv-pwa-dismissed-v1"));
+      } catch {}
+      if (!isApp && !dismissed) setOpen(true);
+    }, 30_000);
     const offer = (e: Event) => {
       e.preventDefault();
       setInstall(e as InstallEvent);
@@ -80,14 +85,15 @@ export default function PWA() {
           });
           void reg.update().catch(() => {});
         })
-        .catch(() =>
-          setMessage("Uygulama şu an kurulamadı. Lütfen tekrar deneyin."),
-        );
+        // Gizli sekmede ya da eski tarayıcıda kayıt reddedilebilir; ziyaretçinin
+        // yapabileceği bir şey olmadığından site normal çalışmaya devam eder.
+        .catch(() => {});
     void pushConfig().then((cfg) => {
       setConfig(cfg);
       if (cfg?.enabled) void refreshPush(cfg).catch(() => {});
     });
     return () => {
+      clearTimeout(offerTimer);
       window.removeEventListener(PUSH_CHANGED,syncPush);
       window.removeEventListener("beforeinstallprompt", offer);
       window.removeEventListener("appinstalled", installed);

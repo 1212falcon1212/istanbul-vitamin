@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
-import type { Brand, Category, Product } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import type { Category, Product } from "@/types";
+import { fetchAPI, fetchAllBrands, fetchPaginatedAPI } from "@/lib/fetch-api";
 
 // Next.js 16: sitemap route. Revalidate hourly so search engines always
 // see a recent index without hammering the backend on every request.
@@ -40,6 +40,18 @@ function buildCategoryPath(
   return parts.join("/");
 }
 
+type ProductEntry = Pick<Product, "slug" | "updated_at">;
+
+async function fetchProductEntries(): Promise<ProductEntry[] | null> {
+  const all: ProductEntry[] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetchPaginatedAPI<ProductEntry>(`/products/sitemap?page=${page}`, { revalidate: 3600 });
+    if (!res) return null;
+    all.push(...res.data);
+    if (page >= res.pagination.total_pages) return all;
+  }
+}
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const base = (
     process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"
@@ -66,13 +78,16 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: entry.priority,
   }));
 
-  // Fetch everything in parallel; each helper returns null on failure so
-  // a single backend hiccup cannot wipe the whole sitemap.
   const [products, categoryTree, brands] = await Promise.all([
-    fetchAPI<Product[]>("/products?per_page=1000", { revalidate: 3600 }),
+    fetchProductEntries(),
     fetchAPI<Category[]>("/categories/tree", { revalidate: 3600 }),
-    fetchAPI<Brand[]>("/brands?per_page=500", { revalidate: 3600 }),
+    fetchAllBrands(),
   ]);
+  // Eksik harita yayınlamak yerine hata ver: Next son sağlam haritayı sunmaya devam eder.
+  // Derleme sırasında API kapalı olabilir; o zaman ilk yenilemede dolar.
+  if ((!products || !categoryTree || !brands) && process.env.NEXT_PHASE !== "phase-production-build") {
+    throw new Error("Site haritası verileri alınamadı");
+  }
 
   const productEntries: SitemapEntry[] = (products ?? []).map((product) => ({
     url: `${base}/urun/${product.slug}`,

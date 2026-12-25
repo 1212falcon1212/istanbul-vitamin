@@ -57,12 +57,6 @@ export default function InvoicesPage() {
     fetchOrders();
   }, [fetchOrders]);
 
-  // Tab değişince sayfayı sıfırla
-  useEffect(() => {
-    setPage(1);
-    setRowMsg(null);
-  }, [tab]);
-
   async function handleIssue(order: Order) {
     setBusyId(order.id);
     setRowMsg(null);
@@ -93,7 +87,7 @@ export default function InvoicesPage() {
           return (
             <button
               key={t.id}
-              onClick={() => setTab(t.id)}
+              onClick={() => { setTab(t.id); setPage(1); setRowMsg(null); }}
               className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
                 active
                   ? "border-primary text-primary"

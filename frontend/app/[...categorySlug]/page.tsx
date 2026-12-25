@@ -1,9 +1,15 @@
+import Link from "next/link";
 import MobileLCP from "@/components/MobileLCP";
 import { serializeJsonLd } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { Category, Page } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import { cache } from "react";
+import { fetchAPI, fetchEntity } from "@/lib/fetch-api";
+import { fetchInitialListing } from "@/lib/listing";
+import { categoryPath, metaDescription, pageTitle, siteBase } from "@/lib/seo";
+import { getFooterData } from "@/lib/footer-data";
+import { fillPageTokens } from "@/lib/page-tokens";
 import { sanitizeHtml } from "@/lib/sanitize";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
@@ -14,82 +20,69 @@ type Props = {
   params: Promise<{ categorySlug: string[] }>;
 };
 
-async function resolveContent(slugs: string[]) {
-  const slug = slugs[slugs.length - 1];
+const resolveContent = cache(async (path: string) => {
+  const slug = encodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
 
   // Try category first
-  const category = await fetchAPI<Category>(`/categories/${slug}`);
+  const category = await fetchEntity<Category>(`/categories/${slug}`);
   if (category) {
-    return { type: "category" as const, category };
+    const tree = await fetchAPI<Category[]>("/categories/tree", { revalidate: 300 });
+    return { type: "category" as const, category, path: categoryPath(tree ?? [], category.id) ?? `/${category.slug}` };
   }
 
-  // Try CMS page
-  const page = await fetchAPI<Page>(`/pages/${slug}`);
+  // CMS sayfaları tek parçalı adreste yaşar; /yanlis/yol/iletisim gibi adresler 404 olur.
+  if (path.includes("/")) return null;
+  const page = await fetchEntity<Page>(`/pages/${slug}`);
   if (page) {
     return { type: "page" as const, page };
   }
 
   return null;
-}
-
-function getSiteBase(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
-    /\/+$/,
-    ""
-  );
-}
+});
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { categorySlug } = await params;
-  const content = await resolveContent(categorySlug);
-  const base = getSiteBase();
-  const canonical = `${base}/${categorySlug.join("/")}`;
+  const content = await resolveContent(categorySlug.map(decodeURIComponent).join("/"));
+  const base = siteBase();
 
   if (!content) {
-    return {
-      title: "Sayfa Bulunamadi",
-      alternates: { canonical },
-      robots: { index: false, follow: false },
-    };
+    return { title: "Sayfa Bulunamadı", robots: { index: false, follow: false } };
   }
 
   if (content.type === "category") {
+    const { category, path } = content;
+    const title = category.meta_title || category.name;
+    const description = metaDescription(
+      category.meta_description,
+      category.description,
+      `${category.name} ürünlerini marka ve fiyata göre karşılaştırın; İstanbul Vitamin'den güvenle sipariş verin.`
+    );
     return {
-      title: content.category.meta_title || content.category.name,
-      description:
-        content.category.meta_description ||
-        content.category.description ||
-        `${content.category.name} kategorisindeki dermokozmetik urunleri - İstanbul Vitamin`,
-      alternates: { canonical },
-      openGraph: {
-        title: content.category.meta_title || content.category.name,
-        description:
-          content.category.meta_description ||
-          content.category.description ||
-          undefined,
-        type: "website",
-        url: canonical,
-      },
+      title: pageTitle(title),
+      description,
+      alternates: { canonical: `${base}${path}` },
+      openGraph: { title, description, type: "website", url: `${base}${path}` },
     };
   }
 
   return {
-    title: content.page.meta_title || content.page.title,
-    description: content.page.meta_description || undefined,
-    alternates: { canonical },
+    title: pageTitle(content.page.meta_title || content.page.title),
+    description: metaDescription(content.page.meta_description, `${content.page.title} — İstanbul Vitamin`),
+    alternates: { canonical: `${base}/${content.page.slug}` },
   };
 }
 
 export default async function CategoryOrCmsPage({ params }: Props) {
   const { categorySlug } = await params;
-  const content = await resolveContent(categorySlug);
+  const content = await resolveContent(categorySlug.map(decodeURIComponent).join("/"));
 
   if (!content) {
     notFound();
   }
 
   if (content.type === "page") {
-    return <CmsPageView page={content.page} />;
+    const { settings } = await getFooterData();
+    return <CmsPageView page={{ ...content.page, content: fillPageTokens(content.page.content ?? "", settings) }} />;
   }
 
   return <CategoryView category={content.category} slugs={categorySlug} />;
@@ -123,6 +116,15 @@ const RELATED_PAGES: Record<string, { slug: string; title: string }[]> = {
     { slug: "iletisim", title: "İletişim" },
     { slug: "sss", title: "Sıkça Sorulan Sorular" },
     { slug: "siparis-takibi", title: "Sipariş Takibi" },
+  ],
+  "mesafeli-satis-sozlesmesi": [
+    { slug: "on-bilgilendirme-formu", title: "Ön Bilgilendirme Formu" },
+    { slug: "iade-degisim", title: "İade ve Değişim" },
+    { slug: "kargo-teslimat", title: "Kargo & Teslimat" },
+  ],
+  "on-bilgilendirme-formu": [
+    { slug: "mesafeli-satis-sozlesmesi", title: "Mesafeli Satış Sözleşmesi" },
+    { slug: "iade-degisim", title: "İade ve Değişim" },
   ],
   iletisim: [
     { slug: "musteri-hizmetleri", title: "Müşteri Hizmetleri" },
@@ -217,12 +219,12 @@ function CmsPageView({ page }: { page: Page }) {
                   <p className="font-display text-lg leading-snug mb-3">
                     Müşteri hizmetlerimiz her zaman yanında.
                   </p>
-                  <a
+                  <Link
                     href="/musteri-hizmetleri"
                     className="inline-flex items-center gap-1.5 h-9 px-4 bg-white text-primary rounded-lg text-sm font-medium hover:bg-white/90 transition-colors"
                   >
                     İletişime Geç →
-                  </a>
+                  </Link>
                 </div>
               </aside>
             )}
@@ -244,7 +246,8 @@ async function CategoryView({
   category: Category;
   slugs: string[];
 }) {
-  const base = getSiteBase();
+  const base = siteBase();
+  const initial = await fetchInitialListing({ category_id: category.id });
 
   // Build breadcrumb from slugs
   const breadcrumbItems: { label: string; href?: string }[] = [];
@@ -309,6 +312,8 @@ async function CategoryView({
 
           {/* Products listing — infinite scroll + filters */}
           <ProductListing
+            key={category.id}
+            initial={initial}
             mobileRows
             locked={{ category_id: category.id }}
             showCategoryFilter={false}

@@ -1,7 +1,7 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
 import { cn, resolveImageUrl } from "@/lib/utils";
@@ -89,6 +89,17 @@ const tabs: { id: string; label: string; fields: SettingField[]; actions?: Setti
     ],
   },
   {
+    id: "sirket",
+    label: "Şirket Bilgileri",
+    fields: [
+      { key: "company_legal_name", label: "Ticari Unvan", type: "text", hint: "Mesafeli Satış Sözleşmesi ve Ön Bilgilendirme Formu'nda satıcı olarak görünür. Boş alanlar sayfalarda gösterilmez." },
+      { key: "company_tax_office", label: "Vergi Dairesi", type: "text" },
+      { key: "company_tax_number", label: "Vergi No", type: "text" },
+      { key: "company_mersis", label: "MERSİS No", type: "text" },
+      { key: "company_kep", label: "KEP Adresi", type: "text" },
+    ],
+  },
+  {
     id: "sosyal_medya",
     label: "Sosyal Medya",
     fields: [
@@ -127,8 +138,9 @@ const tabs: { id: string; label: string; fields: SettingField[]; actions?: Setti
     id: "shipping",
     label: "Kargo Ücreti",
     fields: [
-      { key: "min_free_shipping", label: "Ucretsiz Kargo Min. Tutar (TL)", type: "number" },
-      { key: "default_cargo_fee", label: "Varsayilan Kargo Ucreti (TL)", type: "number" },
+      { key: "min_free_shipping", label: "Ücretsiz Kargo Min. Tutar (TL)", type: "number" },
+      { key: "default_cargo_fee", label: "Standart Kargo Ücreti (TL)", type: "number" },
+      { key: "express_cargo_fee", label: "Hızlı Kargo Ücreti (TL)", type: "number", hint: "Ücretsiz kargo sınırı hızlı kargoda geçerli değildir." },
     ],
   },
   {
@@ -206,7 +218,6 @@ const tabs: { id: string; label: string; fields: SettingField[]; actions?: Setti
 ];
 
 export default function SettingsPage() {
-  const router = useRouter();
   const { reload: reloadSettings } = useSettings();
   const [activeTab, setActiveTab] = useState("genel");
   const [values, setValues] = useState<Record<string, string>>({});
@@ -229,7 +240,7 @@ export default function SettingsPage() {
     return () => window.removeEventListener("hashchange", readTab);
   }, []);
 
-  const fetchSettings = useCallback(async (group: string) => {
+  const fetchSettings = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
@@ -244,7 +255,7 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    fetchSettings(activeTab);
+    fetchSettings();
   }, [activeTab, fetchSettings]);
 
   async function handleSave() {
@@ -259,7 +270,7 @@ export default function SettingsPage() {
         group: activeTab,
       }));
       await api.put("/admin/settings", { settings: payload });
-      await fetchSettings(activeTab);
+      await fetchSettings();
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
       // Marka/logo değişimi header + footer'a yansısın.
@@ -275,7 +286,7 @@ export default function SettingsPage() {
     "w-full px-3 py-2 rounded-lg border border-border bg-card-bg text-text-primary text-sm focus:outline-none focus:ring-2 focus:ring-primary";
 
   return (
-    <AdminShell title="Ayarlar"><div className="mb-5 flex gap-5"><a href="/yonetim/anasayfa" className="underline">Ana sayfa içerikleri</a><a href="/yonetim/bildirimler" className="underline">Firebase bildirimleri</a></div>
+    <AdminShell title="Ayarlar"><div className="mb-5 flex gap-5"><Link href="/yonetim/anasayfa" className="underline">Ana sayfa içerikleri</Link><Link href="/yonetim/bildirimler" className="underline">Firebase bildirimleri</Link></div>
       {/* Tabs */}
       <div className="flex flex-wrap gap-1 mb-6 border-b border-border pb-2">
         {tabs.map((tab) => (
@@ -303,7 +314,7 @@ export default function SettingsPage() {
       {error && !loading && (
         <div className="rounded-lg bg-red-50 p-4 text-red-600 mb-4">
           <p>{error}</p>
-          <button onClick={() => fetchSettings(activeTab)} className="mt-2 text-sm underline">Tekrar Dene</button>
+          <button onClick={() => fetchSettings()} className="mt-2 text-sm underline">Tekrar Dene</button>
         </div>
       )}
 

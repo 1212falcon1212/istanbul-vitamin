@@ -361,7 +361,7 @@ export default function OrderDetailPage({ params }: OrderDetailPageProps) {
             </div>
           )}
           <div className="flex justify-between text-text-secondary">
-            <span>KDV</span>
+            <span>{order.prices_include_tax ? "KDV (fiyata dahil)" : "KDV"}</span>
             <span className="price">{formatPrice(order.tax_amount)}</span>
           </div>
           <div className="pt-3 border-t border-border flex justify-between font-bold text-text-primary text-base">

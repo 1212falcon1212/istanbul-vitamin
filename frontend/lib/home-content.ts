@@ -188,6 +188,8 @@ export const homeDefaults = {
       },
     ],
     legal: [
+      { label: "Mesafeli Satış Sözleşmesi", href: "/mesafeli-satis-sozlesmesi" },
+      { label: "Ön Bilgilendirme Formu", href: "/on-bilgilendirme-formu" },
       { label: "KVKK", href: "/kvkk" },
       { label: "Gizlilik Politikası", href: "/gizlilik-politikasi" },
       { label: "Kullanım Koşulları", href: "/kullanim-kosullari" },

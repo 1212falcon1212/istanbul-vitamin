@@ -1,3 +1,6 @@
+import { getFooterData } from "@/lib/footer-data";
+import { serializeJsonLd } from "@/lib/json-ld";
+import { SITE_NAME, pageTitle, siteBase } from "@/lib/seo";
 import MobileLCP from "@/components/MobileLCP";
 import { Fragment } from "react";
 import { safeContentLink, selectedByIds } from "@/lib/home-content";
@@ -19,12 +22,38 @@ export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { content } = await fetchHomepageData();
-  return { title: content.seo.title, description: content.seo.description };
+  const { title, description } = content.seo;
+  return {
+    title: pageTitle(title),
+    description,
+    alternates: { canonical: "/" },
+    openGraph: { title, description, type: "website", locale: "tr_TR", siteName: SITE_NAME, url: "/", images: ["/icons/icon-512.png"] },
+  };
 }
 
 export default async function HomePage() {
-  const data = await fetchHomepageData();
+  const [data, { settings }] = await Promise.all([fetchHomepageData(), getFooterData()]);
   const c = data.content;
+  const base = siteBase();
+  const structuredData = [
+    {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      name: settings.site_name || SITE_NAME,
+      url: base,
+      logo: `${base}/icons/icon-512.png`,
+      email: settings.email || undefined,
+      telephone: settings.phone || undefined,
+      sameAs: [settings.instagram, settings.facebook, settings.twitter, settings.youtube].filter((url) => url?.startsWith("https://")),
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      name: settings.site_name || SITE_NAME,
+      url: base,
+      potentialAction: { "@type": "SearchAction", target: `${base}/arama?q={search_term_string}`, "query-input": "required name=search_term_string" },
+    },
+  ];
   const sections: Record<string, React.ReactNode> = {
     promo_triple: (
       <ThemePromos banners={data.banners} position="promo_triple" />
@@ -104,6 +133,7 @@ export default async function HomePage() {
     <>
       <Header />
       <main className="storefront-home grogin-home">
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }} />
         <MobileLCP page="home" />
         {c.hero.enabled && (
           <HeroSection

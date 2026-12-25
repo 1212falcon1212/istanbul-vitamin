@@ -20,7 +20,7 @@ export default function CartItem({
   const imageUrl =
     item.product?.images?.find((img) => img.is_primary)?.image_url ||
     item.product?.images?.[0]?.image_url ||
-    "/placeholder-product.png";
+    "/placeholder-product.svg";
   const name = item.product?.name || "Urun";
   const variantName = item.variant?.name;
   const price = item.variant?.price ?? item.product?.price ?? 0;

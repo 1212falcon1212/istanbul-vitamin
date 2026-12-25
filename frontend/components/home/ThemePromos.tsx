@@ -1,6 +1,5 @@
 "use client";
 import { useHomeContent } from "@/lib/use-home-content";
-import { safeContentLink } from "@/lib/home-content";
 import Link from "next/link";
 import type { Banner } from "@/types";
 import { resolveImageUrl } from "@/lib/utils";

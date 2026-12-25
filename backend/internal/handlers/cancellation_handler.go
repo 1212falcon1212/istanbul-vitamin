@@ -116,3 +116,17 @@ func (h *CancellationHandler) Reject(c *fiber.Ctx) error {
 	}
 	return utils.SuccessMessageResponse(c, "Talep reddedildi")
 }
+
+// CompleteRefund POST /admin/cancellations/:id/refund — kart iadesini yeniden dener,
+// havalede paranın gönderildiğini kaydeder.
+func (h *CancellationHandler) CompleteRefund(c *fiber.Ctx) error {
+	cid, err := strconv.ParseUint(c.Params("id"), 10, 64)
+	if err != nil {
+		return utils.BadRequest(c, "Geçersiz talep ID'si")
+	}
+	adminID, _ := c.Locals("userID").(uint64)
+	if err := h.svc.CompleteRefund(adminID, cid); err != nil {
+		return utils.BadRequest(c, err.Error())
+	}
+	return utils.SuccessMessageResponse(c, "İade tamamlandı")
+}

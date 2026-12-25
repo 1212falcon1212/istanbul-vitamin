@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -21,7 +20,6 @@ const emptySlider = {
 };
 
 export default function SlidersPage() {
-  const router = useRouter();
   const [sliders, setSliders] = useState<Slider[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

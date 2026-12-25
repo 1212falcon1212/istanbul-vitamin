@@ -29,21 +29,26 @@ func (h *SearchHandler) Search(c *fiber.Ctx) error {
 
 	page, perPage := utils.GetPagination(c)
 
-	products, total, err := h.service.Search(q, page, perPage)
+	brandID, _ := strconv.ParseUint(c.Query("brand_id"), 10, 64)
+
+	res, err := h.service.Search(services.SearchParams{
+		Query: q, Page: page, PerPage: perPage, BrandID: brandID, SortBy: c.Query("sort"),
+	})
 	if err != nil {
 		return utils.InternalError(c)
 	}
 
-	attachProductReviews(products)
+	attachProductReviews(res.Products)
 	pagination := &utils.Pagination{
 		Page:    page,
 		PerPage: perPage,
-		Total:   total,
+		Total:   res.Total,
 	}
 	pagination.Calculate()
 
 	return utils.PaginatedSuccessResponse(c, fiber.Map{
-		"products": products,
+		"products": res.Products,
+		"brands":   res.Brands,
 	}, pagination)
 }
 
