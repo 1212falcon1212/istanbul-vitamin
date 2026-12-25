@@ -1,11 +1,15 @@
 package services
 
 import (
+	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/istanbulvitamin/backend/internal/models"
+	"github.com/istanbulvitamin/backend/internal/pricing"
 	"github.com/istanbulvitamin/backend/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -26,20 +30,32 @@ func (s *OrderService) SetInvoiceTrigger(fn func(orderID uint64)) {
 	s.invoiceTrigger = fn
 }
 
+// ErrTotalChanged müşteri ödeme ekranındayken fiyat, kargo ya da kupon değiştiğinde döner.
+var ErrTotalChanged = errors.New("sepetinizdeki fiyatlar güncellendi, lütfen yeni toplamı kontrol edip tekrar deneyin")
+
 // Create yeni siparis olusturur. Sepet ogelerini siparis kalemlerine kopyalar, stok duser, sepet temizlenir.
+// Fiyatlar KDV dahildir: toplam = ürünler - indirim + kargo; TaxAmount bu toplamın
+// içindeki ürün KDV'sidir, üstüne eklenmez.
 func (s *OrderService) Create(order *models.Order, cartID uint64) error {
+	if order.UserID == nil {
+		return errors.New("sepet bulunamadı")
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		// Sepeti getir — primary image yoksa snapshot boş kalmasın diye sort_order'a
-		// göre ilk kaydı alıyoruz; primary varsa zaten sort_order=0 olur.
+		// Sepeti kilitle: çift tıklama aynı sepetten iki sipariş çıkarmasın.
+		// Primary image yoksa snapshot boş kalmasın diye sort_order'a göre ilk kaydı
+		// alıyoruz; primary varsa zaten sort_order=0 olur.
 		var cart models.Cart
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ?", *order.UserID).First(&cart, cartID).Error; err != nil {
+			return errors.New("sepet bulunamadı")
+		}
 		err := tx.
-			Preload("Items").
-			Preload("Items.Product").
-			Preload("Items.Product.Images", func(db *gorm.DB) *gorm.DB {
-				return db.Order("is_primary DESC, sort_order ASC, id ASC").Limit(1)
+			Preload("Product").
+			Preload("Product.Images", func(db *gorm.DB) *gorm.DB {
+				return db.Order("is_primary DESC, sort_order ASC, id ASC")
 			}).
-			Preload("Items.Variant").
-			First(&cart, cartID).Error
+			Preload("Variant").
+			Where("cart_id = ?", cart.ID).Order("id ASC").Find(&cart.Items).Error
 		if err != nil {
 			return errors.New("sepet bulunamadı")
 		}
@@ -48,35 +64,57 @@ func (s *OrderService) Create(order *models.Order, cartID uint64) error {
 			return errors.New("sepet boş, sipariş oluşturulamaz")
 		}
 
-		// Siparis numarasi olustur
-		var lastOrder models.Order
-		tx.Order("id DESC").First(&lastOrder)
-		order.OrderNumber = utils.GenerateOrderNumber(uint(lastOrder.ID + 1))
-
-		// Ara toplami hesapla
-		var subtotal float64
-		for _, item := range cart.Items {
-			price := item.Product.Price
-			if item.Variant != nil {
-				price = item.Variant.Price
+		lines := make([]pricing.Line, len(cart.Items))
+		var subtotal int64
+		for i, item := range cart.Items {
+			if item.Product == nil || !item.Product.IsActive || item.Quantity <= 0 {
+				return errors.New("sepetinizde artık satışta olmayan bir ürün var")
 			}
-			subtotal += price * float64(item.Quantity)
-		}
-		order.Subtotal = subtotal
-
-		// Vergi hesapla
-		var taxAmount float64
-		for _, item := range cart.Items {
-			price := item.Product.Price
-			if item.Variant != nil {
-				price = item.Variant.Price
+			if item.VariantID != nil && (item.Variant == nil || !item.Variant.IsActive || item.Variant.ProductID != item.ProductID) {
+				return fmt.Errorf("%s için seçilen seçenek artık satışta değil", item.Product.Name)
 			}
-			taxAmount += price * float64(item.Quantity) * item.Product.TaxRate / 100
+			lines[i] = pricing.Line{Gross: pricing.Cents(cartItemPrice(item)) * int64(item.Quantity), Rate: item.Product.TaxRate}
+			subtotal += lines[i].Gross
 		}
-		order.TaxAmount = taxAmount
 
-		// Toplam
-		order.Total = order.Subtotal + order.ShippingCost - order.DiscountAmount - order.CouponDiscount + order.TaxAmount
+		var discount int64
+		if order.CouponCode != "" {
+			coupons := NewCouponService(tx)
+			coupon, amount, err := coupons.Validate(order.CouponCode, pricing.Lira(subtotal), order.UserID)
+			if err != nil {
+				return err
+			}
+			if err := coupons.claim(coupon.ID); err != nil {
+				return err
+			}
+			order.CouponCode, discount = coupon.Code, pricing.Cents(amount)
+		}
+
+		var rows []models.Setting
+		if err := tx.Where("`key` IN ?", pricing.ShippingKeys).Find(&rows).Error; err != nil {
+			return errors.New("kargo ücreti hesaplanamadı")
+		}
+		settings := make(map[string]string, len(rows))
+		for _, row := range rows {
+			settings[row.Key] = row.Value
+		}
+		shipping := pricing.ShippingFrom(settings).Cost(order.ShippingMethod, subtotal)
+
+		var tax int64
+		for _, split := range pricing.SplitLines(lines, discount) {
+			tax += split.Tax
+		}
+		total := subtotal - discount + shipping
+		if order.ExpectedTotal != nil && pricing.Cents(*order.ExpectedTotal) != total {
+			return ErrTotalChanged
+		}
+		order.PricesIncludeTax = true
+		order.Subtotal = pricing.Lira(subtotal)
+		order.DiscountAmount = 0
+		order.CouponDiscount = pricing.Lira(discount)
+		order.ShippingCost = pricing.Lira(shipping)
+		order.TaxAmount = pricing.Lira(tax)
+		order.Total = pricing.Lira(total)
 
 		if order.Status == "" {
 			order.Status = "pending"
@@ -85,18 +123,18 @@ func (s *OrderService) Create(order *models.Order, cartID uint64) error {
 			order.Source = "web"
 		}
 
-		// Siparisi olustur
+		// Numara satırın kendi ID'sinden türetilir; aynı anda gelen siparişler çakışmaz.
+		order.OrderNumber = "T" + rand.Text()[:19]
 		if err := tx.Create(order).Error; err != nil {
+			return errors.New("sipariş oluşturulurken bir hata oluştu")
+		}
+		order.OrderNumber = utils.GenerateOrderNumber(uint(order.ID))
+		if err := tx.Model(order).UpdateColumn("order_number", order.OrderNumber).Error; err != nil {
 			return errors.New("sipariş oluşturulurken bir hata oluştu")
 		}
 
 		// Siparis kalemlerini olustur
-		for _, item := range cart.Items {
-			price := item.Product.Price
-			if item.Variant != nil {
-				price = item.Variant.Price
-			}
-
+		for i, item := range cart.Items {
 			productImage := ""
 			if len(item.Product.Images) > 0 {
 				productImage = item.Product.Images[0].ImageURL
@@ -110,43 +148,17 @@ func (s *OrderService) Create(order *models.Order, cartID uint64) error {
 				ProductSKU:   item.Product.SKU,
 				ProductImage: productImage,
 				Quantity:     item.Quantity,
-				UnitPrice:    price,
-				TotalPrice:   price * float64(item.Quantity),
+				UnitPrice:    cartItemPrice(item),
+				TotalPrice:   pricing.Lira(lines[i].Gross),
 				TaxRate:      &item.Product.TaxRate,
 			}
 			if err := tx.Create(&orderItem).Error; err != nil {
 				return errors.New("sipariş kalemleri oluşturulurken bir hata oluştu")
 			}
+		}
 
-			// Stok atomic rezervasyonu — WHERE stock >= qty + rows affected kontrolü.
-			// Aynı anda gelen iki sipariş varsa biri başarısız olur ve TX rollback edilir.
-			if item.VariantID != nil {
-				res := tx.Model(&models.ProductVariant{}).
-					Where("id = ? AND stock >= ?", *item.VariantID, item.Quantity).
-					UpdateColumn("stock", gorm.Expr("stock - ?", item.Quantity))
-				if res.Error != nil {
-					return errors.New("stok güncellenirken bir hata oluştu")
-				}
-				if res.RowsAffected == 0 {
-					return fmt.Errorf("%s için yeterli stok yok", item.Product.Name)
-				}
-			} else {
-				res := tx.Model(&models.Product{}).
-					Where("id = ? AND stock >= ?", item.ProductID, item.Quantity).
-					UpdateColumn("stock", gorm.Expr("stock - ?", item.Quantity))
-				if res.Error != nil {
-					return errors.New("stok güncellenirken bir hata oluştu")
-				}
-				if res.RowsAffected == 0 {
-					return fmt.Errorf("%s için yeterli stok yok", item.Product.Name)
-				}
-			}
-
-			// sold_count artir
-			if err := tx.Model(&models.Product{}).Where("id = ?", item.ProductID).
-				UpdateColumn("sold_count", gorm.Expr("sold_count + ?", item.Quantity)).Error; err != nil {
-				return errors.New("satış sayısı güncellenirken bir hata oluştu")
-			}
+		if err := reserveStock(tx, cart.Items); err != nil {
+			return err
 		}
 
 		// Durum gecmisini olustur
@@ -162,12 +174,111 @@ func (s *OrderService) Create(order *models.Order, cartID uint64) error {
 		}
 
 		// Sepeti temizle
-		if err := tx.Where("cart_id = ?", cartID).Delete(&models.CartItem{}).Error; err != nil {
+		if err := tx.Where("cart_id = ?", cart.ID).Delete(&models.CartItem{}).Error; err != nil {
 			return errors.New("sepet temizlenirken bir hata oluştu")
 		}
 
 		return nil
 	})
+}
+
+func cartItemPrice(item models.CartItem) float64 {
+	if item.Variant != nil {
+		return item.Variant.Price
+	}
+	return item.Product.Price
+}
+
+// reserveStock stoğu koşullu düşer: WHERE stock >= qty + rows affected kontrolü.
+// Aynı anda gelen iki sipariş varsa biri başarısız olur ve TX rollback edilir.
+// Satırlar hep aynı sırayla kilitlenir ki kesişen sepetler birbirini beklemesin.
+func reserveStock(tx *gorm.DB, items []models.CartItem) error {
+	items = slices.Clone(items)
+	slices.SortFunc(items, func(a, b models.CartItem) int { return cmp.Compare(a.ProductID, b.ProductID) })
+	for _, item := range items {
+		q := tx.Model(&models.Product{}).Where("id = ? AND stock >= ?", item.ProductID, item.Quantity)
+		if item.VariantID != nil {
+			q = tx.Model(&models.ProductVariant{}).Where("id = ? AND stock >= ?", *item.VariantID, item.Quantity)
+		}
+		res := q.UpdateColumn("stock", gorm.Expr("stock - ?", item.Quantity))
+		if res.Error != nil {
+			return errors.New("stok güncellenirken bir hata oluştu")
+		}
+		if res.RowsAffected == 0 {
+			return fmt.Errorf("%s için yeterli stok yok", item.Product.Name)
+		}
+		if err := tx.Model(&models.Product{}).Where("id = ?", item.ProductID).
+			UpdateColumn("sold_count", gorm.Expr("sold_count + ?", item.Quantity)).Error; err != nil {
+			return errors.New("satış sayısı güncellenirken bir hata oluştu")
+		}
+	}
+	return nil
+}
+
+// releaseReservation gönderilmeyen siparişin stoğunu, satış sayısını ve kupon hakkını geri verir.
+func releaseReservation(tx *gorm.DB, order models.Order) error {
+	var items []models.OrderItem
+	if err := tx.Where("order_id = ?", order.ID).Order("product_id ASC").Find(&items).Error; err != nil {
+		return err
+	}
+	for _, it := range items {
+		if it.VariantID != nil {
+			if err := tx.Model(&models.ProductVariant{}).Where("id = ?", *it.VariantID).
+				UpdateColumn("stock", gorm.Expr("stock + ?", it.Quantity)).Error; err != nil {
+				return err
+			}
+		} else if it.ProductID != nil {
+			if err := tx.Model(&models.Product{}).Where("id = ?", *it.ProductID).
+				UpdateColumn("stock", gorm.Expr("stock + ?", it.Quantity)).Error; err != nil {
+				return err
+			}
+		}
+		if it.ProductID != nil {
+			if err := tx.Model(&models.Product{}).Where("id = ? AND sold_count >= ?", *it.ProductID, it.Quantity).
+				UpdateColumn("sold_count", gorm.Expr("sold_count - ?", it.Quantity)).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if order.CouponCode != "" {
+		return tx.Model(&models.Coupon{}).Where("code = ? AND usage_count > 0", order.CouponCode).
+			UpdateColumn("usage_count", gorm.Expr("usage_count - 1")).Error
+	}
+	return nil
+}
+
+// restoreCart ödemesi tamamlanmayan siparişin ürünlerini müşterinin sepetine geri koyar.
+func restoreCart(tx *gorm.DB, order models.Order) error {
+	if order.UserID == nil {
+		return nil
+	}
+	cart := models.Cart{UserID: order.UserID}
+	if err := tx.Where("user_id = ?", *order.UserID).Order("id ASC").FirstOrCreate(&cart).Error; err != nil {
+		return err
+	}
+	var items []models.OrderItem
+	if err := tx.Where("order_id = ? AND product_id IS NOT NULL", order.ID).Order("id ASC").Find(&items).Error; err != nil {
+		return err
+	}
+	for _, it := range items {
+		q := tx.Model(&models.CartItem{}).Where("cart_id = ? AND product_id = ?", cart.ID, *it.ProductID)
+		if it.VariantID != nil {
+			q = q.Where("variant_id = ?", *it.VariantID)
+		} else {
+			q = q.Where("variant_id IS NULL")
+		}
+		var n int64
+		if err := q.Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			continue // müşteri ürünü bu arada yeniden eklemiş
+		}
+		if err := tx.Create(&models.CartItem{CartID: cart.ID, ProductID: *it.ProductID, VariantID: it.VariantID, Quantity: it.Quantity}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetByID siparis detayini getirir. userID verilmisse sahiplik kontrolu yapar.
@@ -365,7 +476,7 @@ func (s *OrderService) UpdateStatus(id uint64, newStatus string, note string, ch
 
 	txErr := s.db.Transaction(func(tx *gorm.DB) error {
 		var order models.Order
-		if err := tx.First(&order, id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errors.New("sipariş bulunamadı")
 			}
@@ -392,6 +503,12 @@ func (s *OrderService) UpdateStatus(id uint64, newStatus string, note string, ch
 		}
 		if !isValid {
 			return fmt.Errorf("sipariş durumu '%s' -> '%s' geçişi geçerli değil", order.Status, newStatus)
+		}
+
+		// Pazaryeri siparişlerinin tahsilatını pazaryeri yapar; sitedekiler ödenmeden çıkmaz.
+		// Aras kaydı ödeme onayıyla açıldığından o gönderinin takip numarası reddedilmez.
+		if newStatus == "shipped" && order.Source == "web" && order.PaymentStatus != "paid" && order.ArasIntegrationCode == "" {
+			return errors.New("ödemesi onaylanmamış sipariş kargoya verilemez")
 		}
 
 		oldStatus := order.Status
@@ -423,6 +540,17 @@ func (s *OrderService) UpdateStatus(id uint64, newStatus string, note string, ch
 		}
 		if err := tx.Create(&history).Error; err != nil {
 			return errors.New("durum geçmişi kaydedilirken bir hata oluştu")
+		}
+
+		if newStatus == "cancelled" {
+			if err := releaseReservation(tx, order); err != nil {
+				return errors.New("stok geri yüklenirken bir hata oluştu")
+			}
+			if order.PaymentStatus == "paid" {
+				if err := queueRefund(tx, order, note); err != nil {
+					return errors.New("iade kaydı oluşturulamadı")
+				}
+			}
 		}
 
 		if newStatus == "shipped" && order.BizimHesapInvoiceID == "" {
@@ -563,71 +691,139 @@ func (s *OrderService) CancelByCustomer(orderID uint64, note string) error {
 }
 
 func (s *OrderService) cancelPending(orderID uint64, note, actor string) error {
+	return s.cancelUnshipped(orderID, []string{"pending"}, note, actor)
+}
+
+// cancelUnshipped mal depodan çıkmadan biten siparişi iptal eder ve stoğu geri verir.
+// Aras'ın iptalini kabul ettiği "shipped" siparişler de buraya düşer.
+func (s *OrderService) cancelUnshipped(orderID uint64, from []string, note, actor string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var order models.Order
-		if err := tx.Preload("Items").First(&order, orderID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, orderID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errors.New("sipariş bulunamadı")
 			}
 			return err
 		}
-		if order.Status != "pending" {
+		if !slices.Contains(from, order.Status) {
 			return errors.New("sadece beklemedeki siparişler iptal edilebilir")
 		}
-		// Stok iadesi
-		for _, it := range order.Items {
-			if it.VariantID != nil {
-				if err := tx.Model(&models.ProductVariant{}).
-					Where("id = ?", *it.VariantID).
-					UpdateColumn("stock", gorm.Expr("stock + ?", it.Quantity)).Error; err != nil {
-					return err
-				}
-			} else if it.ProductID != nil {
-				if err := tx.Model(&models.Product{}).
-					Where("id = ?", *it.ProductID).
-					UpdateColumn("stock", gorm.Expr("stock + ?", it.Quantity)).Error; err != nil {
-					return err
-				}
-			}
-			if it.ProductID != nil {
-				_ = tx.Model(&models.Product{}).
-					Where("id = ? AND sold_count >= ?", *it.ProductID, it.Quantity).
-					UpdateColumn("sold_count", gorm.Expr("sold_count - ?", it.Quantity)).Error
-			}
-		}
-		if err := tx.Model(&order).Updates(map[string]interface{}{"status": "cancelled"}).Error; err != nil {
+		if err := releaseReservation(tx, order); err != nil {
 			return err
 		}
-		if err := tx.Create(&models.OrderStatusHistory{
+		oldStatus := order.Status
+		if err := tx.Model(&order).Update("status", "cancelled").Error; err != nil {
+			return err
+		}
+		return tx.Create(&models.OrderStatusHistory{
 			OrderID:   order.ID,
-			OldStatus: "pending",
+			OldStatus: oldStatus,
 			NewStatus: "cancelled",
 			Note:      note,
 			ChangedBy: actor,
-		}).Error; err != nil {
-			return err
-		}
-		return nil
+		}).Error
 	})
 }
 
-// MarkRefunded sipariş statüsünü refunded'a çeker (UpdateStatus geçiş kuralı dışındaysa zorla).
-// Bizimhesap fatura artık iptal edilmemeli — sadece local statü güncellenir.
-func (s *OrderService) MarkRefunded(orderID uint64, note, changedBy string) error {
-	var order models.Order
-	if err := s.db.First(&order, orderID).Error; err != nil {
-		return errors.New("sipariş bulunamadı")
+// queueRefund parası alınmış ama iptal edilmiş siparişi yönetimin iade kuyruğuna koyar.
+// İadesi süren bir talep varsa ikincisini açmaz; aynı para iki kez iade edilmemeli.
+func queueRefund(tx *gorm.DB, order models.Order, note string) error {
+	var open []models.OrderCancellation
+	if err := tx.Where("order_id = ? AND status <> 'rejected' AND refund_status <> 'completed'", order.ID).
+		Order("id DESC").Limit(1).Find(&open).Error; err != nil {
+		return err
 	}
-	if order.Status == "refunded" {
-		return nil
+	if len(open) > 0 {
+		if open[0].RefundAmount != nil {
+			return nil
+		}
+		return tx.Model(&open[0]).Update("refund_amount", order.Total).Error
 	}
-	// Geçiş "shipped"/"delivered" → "refunded" zaten validate ediyor.
-	// "cancelled" zaten terminal — yeniden refunded yapmıyoruz.
-	if order.Status == "cancelled" {
-		return nil
-	}
-	return s.UpdateStatus(orderID, "refunded", note, changedBy)
+	now := time.Now()
+	return tx.Create(&models.OrderCancellation{
+		OrderID: order.ID, Type: "cancel", Status: "completed", Reason: "other", Note: note,
+		RefundAmount: &order.Total, RefundStatus: "pending", DecidedAt: &now,
+	}).Error
 }
+
+// Terk edilen kart ödemelerinin iptal penceresi. Üst sınır, bu iş ilk kez çalıştığında
+// aylar önceki siparişleri iptal edip müşterilere bildirim göndermesini önler.
+const (
+	abandonedAfter  = 2 * time.Hour
+	abandonedWithin = 48 * time.Hour
+)
+
+// ExpireAbandonedCardOrders 3D ekranında bırakılan siparişlerin ayırdığı stoğu serbest bırakır.
+// Ödeme sonradan gelirse PayTR bildirimi siparişi iade kuyruğuna koyar.
+func (s *OrderService) ExpireAbandonedCardOrders(now time.Time) (int, error) {
+	var ids []uint64
+	if err := unpaidCardOrders(s.db).
+		Where("created_at BETWEEN ? AND ?", now.Add(-abandonedWithin), now.Add(-abandonedAfter)).
+		Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	done := 0
+	for _, id := range ids {
+		expired, err := s.AbandonCardOrder(id, "Kart ödemesi tamamlanmadı", "system:timeout")
+		if err != nil {
+			return done, err
+		}
+		if expired {
+			done++
+		}
+	}
+	return done, nil
+}
+
+func unpaidCardOrders(db *gorm.DB) *gorm.DB {
+	return db.Model(&models.Order{}).
+		Where("source = 'web' AND status = 'pending' AND payment_method = 'credit_card' AND payment_status = 'pending'").
+		Where("payment_id IS NULL OR payment_id = ''")
+}
+
+// AbandonCardOrder ödemesi alınmamış kart siparişini iptal eder, ürünleri sepete geri koyar.
+// Ödeme bu arada tamamlandıysa hiçbir şey yapmaz ve false döner.
+func (s *OrderService) AbandonCardOrder(id uint64, note, actor string) (bool, error) {
+	abandoned := false
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var order models.Order
+		err := unpaidCardOrders(tx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, id).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := NewOrderService(tx).cancelPending(id, note, actor); err != nil {
+			return err
+		}
+		abandoned = true
+		return restoreCart(tx, order)
+	})
+	return abandoned && err == nil, err
+}
+
+// closeAsReturned iade kargosu açılan siparişi "refunded" yapar. İade kaydı olmadan
+// bekleyen (irsaliyesi kesilmiş) sipariş de buraya düşer.
+func (s *OrderService) closeAsReturned(orderID uint64, note, changedBy string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var order models.Order
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, orderID).Error; err != nil {
+			return errors.New("sipariş bulunamadı")
+		}
+		if order.Status == "refunded" || order.Status == "cancelled" {
+			return nil
+		}
+		oldStatus := order.Status
+		if err := tx.Model(&order).Update("status", "refunded").Error; err != nil {
+			return err
+		}
+		return tx.Create(&models.OrderStatusHistory{OrderID: order.ID, OldStatus: oldStatus, NewStatus: "refunded", Note: note, ChangedBy: changedBy}).Error
+	})
+}
+
+// collectedRevenue ciroya yalnızca tahsil edilmiş siparişleri alır.
+const collectedRevenue = "status NOT IN ('cancelled', 'refunded') AND (payment_status = 'paid' OR source <> 'web')"
 
 // GetDashboardStats dashboard istatistiklerini dondurur.
 func (s *OrderService) GetDashboardStats() (map[string]interface{}, error) {
@@ -637,7 +833,7 @@ func (s *OrderService) GetDashboardStats() (map[string]interface{}, error) {
 	var todayRevenue float64
 	today := time.Now().Format("2006-01-02")
 	s.db.Model(&models.Order{}).
-		Where("DATE(created_at) = ? AND status NOT IN ('cancelled', 'refunded')", today).
+		Where("DATE(created_at) = ? AND "+collectedRevenue, today).
 		Select("COALESCE(SUM(total), 0)").
 		Scan(&todayRevenue)
 	stats["today_revenue"] = todayRevenue
@@ -666,7 +862,7 @@ func (s *OrderService) GetDashboardStats() (map[string]interface{}, error) {
 	monthStart := time.Now().Format("2006-01") + "-01"
 	var monthRevenue float64
 	s.db.Model(&models.Order{}).
-		Where("created_at >= ? AND status NOT IN ('cancelled', 'refunded')", monthStart).
+		Where("created_at >= ? AND "+collectedRevenue, monthStart).
 		Select("COALESCE(SUM(total), 0)").
 		Scan(&monthRevenue)
 	stats["month_revenue"] = monthRevenue
@@ -686,7 +882,7 @@ func (s *OrderService) GetSalesChart() ([]map[string]interface{}, error) {
 	thirtyDaysAgo := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
 
 	err := s.db.Model(&models.Order{}).
-		Where("created_at >= ? AND status NOT IN ('cancelled', 'refunded')", thirtyDaysAgo).
+		Where("created_at >= ? AND "+collectedRevenue, thirtyDaysAgo).
 		Select("DATE(created_at) as date, COALESCE(SUM(total), 0) as revenue, COUNT(*) as count").
 		Group("DATE(created_at)").
 		Order("date ASC").

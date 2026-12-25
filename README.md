@@ -78,8 +78,16 @@ npm ci
 npx tsc --noEmit
 ```
 
-Backend derleme kontrolü: `cd backend && go test ./...` (mevcut Go paketlerinde
-test dosyası bulunmuyor).
+Backend derleme kontrolü: `cd backend && go test ./...`. Sipariş, iptal, stok ve
+arama testleri gerçek MySQL ister; `IV_TEST_DSN` verilmezse atlanır. Testler kendi geçici
+veritabanlarını açıp siler, yine de **canlı veritabanı adresi vermeyin**:
+
+```sh
+cd backend && IV_TEST_DSN='root:parola@tcp(127.0.0.1:3306)/' go test ./...
+```
+
+Migration 037 tetikleyici oluşturur; binary log açık sunucuda kullanıcının SUPER yetkisi
+yoksa `log_bin_trust_function_creators=1` gerekir.
 
 10 Kasım 2026 yerel doğrulaması: ana sayfa ve yönetici giriş sayfası HTTP 200;
 API sağlık, ürün, kategori, banner, ayar, CMS sayfası ve arama uçları HTTP 200;
@@ -131,4 +139,4 @@ python3 scripts/test-local-api.py
 python3 scripts/test-local-google.py
 ```
 
-Go modülü en az Go 1.26 ister ve yamalı `go1.27.4` toolchain seçer; Next 16.4.6 kullanılır. Bunlar lokal değişikliktir, canlıya uygulanmadı. `PAYMENT_MOCK_ENABLED` varsayılan kapalıdır: sağlayıcı eksikse ödeme başarılı sayılmaz. Üretimde mock hiçbir zaman açılmaz.
+Go modülü en az Go 1.26 ister ve yamalı `go1.27.5` toolchain seçer; Next 16.4.6 kullanılır. Bunlar lokal değişikliktir, canlıya uygulanmadı. `PAYMENT_MOCK_ENABLED` varsayılan kapalıdır: sağlayıcı eksikse ödeme başarılı sayılmaz. Üretimde mock hiçbir zaman açılmaz.

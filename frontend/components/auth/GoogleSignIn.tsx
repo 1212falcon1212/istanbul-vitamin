@@ -13,7 +13,7 @@ export default function GoogleSignIn() {
  const { googleLogin } = useAuth();
  const container = useRef<HTMLDivElement>(null);
  const login = useRef(googleLogin);
- login.current = googleLogin;
+ useEffect(() => { login.current = googleLogin; }, [googleLogin]);
  const [ready,setReady] = useState(false);
  const [error,setError] = useState("");
  const [busy,setBusy] = useState(false);

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
@@ -28,7 +27,6 @@ const syncStatusColors: Record<string, string> = {
 };
 
 export default function TrendyolPage() {
-  const router = useRouter();
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -80,7 +78,7 @@ export default function TrendyolPage() {
         href="/yonetim/marketplace"
         className="text-sm text-primary hover:underline mb-4 inline-block"
       >
-        &larr; Marketplace'e Don
+        &larr; Marketplace’e Dön
       </Link>
 
       {/* Connection Settings */}

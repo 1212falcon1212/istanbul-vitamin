@@ -6,6 +6,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ReactNode,
 } from "react";
 import React from "react";
@@ -61,7 +62,21 @@ interface CartContextType {
   updateItem: (itemId: number, quantity: number) => Promise<void>;
   removeItem: (itemId: number) => Promise<void>;
   clearCart: () => void;
+  refreshCart: () => Promise<void>;
+  coupon: CouponState;
+  applyCoupon: (code: string) => Promise<void>;
+  removeCoupon: () => void;
 }
+
+interface CouponState {
+  code: string;
+  discount: number;
+  error: string;
+  loading: boolean;
+}
+
+const NO_COUPON: CouponState = { code: "", discount: 0, error: "", loading: false };
+const COUPON_KEY = "cart_coupon";
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
@@ -112,6 +127,40 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const price = item.variant?.price ?? item.product?.price ?? 0;
     return sum + price * item.quantity;
   }, 0);
+
+  const [coupon, setCoupon] = useState<CouponState>(NO_COUPON);
+  const couponRequest = useRef(0);
+
+  const applyCoupon = useCallback(async (raw: string) => {
+    const code = raw.trim().toUpperCase();
+    if (!code) return;
+    const request = ++couponRequest.current;
+    setCoupon((current) => ({ ...current, error: "", loading: true }));
+    try {
+      const res = await cartRequest<{ data?: { discount_amount?: number } }>("/cart/coupon", "POST", { code });
+      const discount = Number(res.data?.discount_amount);
+      if (!(discount > 0)) throw new Error("Kupon uygulanamadı");
+      if (request !== couponRequest.current) return;
+      sessionStorage.setItem(COUPON_KEY, code);
+      setCoupon({ code, discount, error: "", loading: false });
+    } catch (err) {
+      if (request !== couponRequest.current) return;
+      sessionStorage.removeItem(COUPON_KEY);
+      setCoupon({ ...NO_COUPON, error: err instanceof Error ? err.message : "Kupon uygulanamadı" });
+    }
+  }, []);
+
+  const removeCoupon = useCallback(() => {
+    couponRequest.current++;
+    sessionStorage.removeItem(COUPON_KEY);
+    setCoupon(NO_COUPON);
+  }, []);
+
+  // Sepet değiştikçe kuponu yeniden doğrula: indirim tutarı ve alt limit sepete bağlıdır.
+  useEffect(() => {
+    const code = sessionStorage.getItem(COUPON_KEY);
+    if (code && subtotal > 0) void applyCoupon(code);
+  }, [subtotal, applyCoupon]);
 
   const addItem = useCallback(
     async (productId: number, quantity: number, variantId?: number) => {
@@ -167,7 +216,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clearCart = useCallback(() => {
     setItems([]);
     setCartId(null);
-  }, []);
+    removeCoupon();
+  }, [removeCoupon]);
 
   return React.createElement(
     CartContext.Provider,
@@ -182,6 +232,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
         updateItem,
         removeItem,
         clearCart,
+        refreshCart: fetchCart,
+        coupon,
+        applyCoupon,
+        removeCoupon,
       },
     },
     children

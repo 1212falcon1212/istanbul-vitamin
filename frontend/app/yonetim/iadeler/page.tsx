@@ -66,6 +66,26 @@ export default function CancellationsAdminPage() {
     fetchRows();
   }, [fetchRows]);
 
+  async function completeRefund(row: OrderCancellation) {
+    if (busy) return;
+    const amount = formatPrice(row.refund_amount ?? 0);
+    const question = row.order?.payment_method === "bank_transfer"
+      ? `${amount} tutarını müşterinin hesabına gönderdiniz mi? İade tamamlandı olarak işaretlenecek.`
+      : `${amount} PayTR üzerinden müşterinin kartına iade edilecek. Onaylıyor musunuz?`;
+    if (!window.confirm(question)) return;
+    setBusy(row.id);
+    setMsg(null);
+    try {
+      await api.post(`/admin/cancellations/${row.id}/refund`);
+      setMsg({ kind: "success", text: "İade tamamlandı." });
+    } catch (err) {
+      setMsg({ kind: "error", text: err instanceof Error ? err.message : "İade tamamlanamadı" });
+    } finally {
+      await fetchRows();
+      setBusy(null);
+    }
+  }
+
   async function decide(id: number, kind: "approve" | "reject") {
     if (busy) return;
     let body: Record<string, string> | undefined;
@@ -80,7 +100,6 @@ export default function CancellationsAdminPage() {
     setMsg(null);
     try {
       await api.post(`/admin/cancellations/${id}/${kind}`, body);
-      await fetchRows();
       setMsg({
         kind: "success",
         text: kind === "approve" ? "Talep onaylandı." : "Talep reddedildi.",
@@ -91,6 +110,7 @@ export default function CancellationsAdminPage() {
         text: err instanceof Error ? err.message : "İşlem başarısız",
       });
     } finally {
+      await fetchRows();
       setBusy(null);
     }
   }
@@ -106,7 +126,7 @@ export default function CancellationsAdminPage() {
           }}
           className="h-9 rounded-lg border border-border bg-white px-3 text-sm"
         >
-          <option value="all">Bekleyen + Onaylı</option>
+          <option value="all">Yapılacaklar (talep + bekleyen iade)</option>
           <option value="requested">Bekleyen</option>
           <option value="approved">Onaylandı</option>
           <option value="completed">Tamamlandı</option>
@@ -206,7 +226,7 @@ export default function CancellationsAdminPage() {
                     </span>
                   </td>
                   <td className="px-3 py-3 text-[11px]">
-                    {row.refund_status ? (
+                    {row.refund_amount && row.refund_status ? (
                       <span className={cn(
                         "inline-flex items-center rounded-full px-2 py-0.5 font-medium",
                         row.refund_status === "completed" && "bg-green-50 text-green-700",
@@ -242,6 +262,14 @@ export default function CancellationsAdminPage() {
                           Reddet
                         </button>
                       </div>
+                    ) : row.status === "completed" && row.order?.payment_status === "paid" && (row.refund_status === "pending" || row.refund_status === "failed") ? (
+                      <button
+                        onClick={() => completeRefund(row)}
+                        disabled={busy === row.id}
+                        className="h-8 px-3 text-xs rounded-md bg-primary text-white hover:bg-primary-dark disabled:opacity-50"
+                      >
+                        {row.order.payment_method === "bank_transfer" ? "Havale iadesi yapıldı" : "Karta iade et"}
+                      </button>
                     ) : (
                       <span className="text-xs text-text-secondary">—</span>
                     )}

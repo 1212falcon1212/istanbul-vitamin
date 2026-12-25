@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { PAGE_TOKENS } from "@/lib/page-tokens";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
 import { cn, slugify } from "@/lib/utils";
@@ -17,7 +17,6 @@ const emptyPage = {
 };
 
 export default function PagesPage() {
-  const router = useRouter();
   const [pages, setPages] = useState<Page[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -153,6 +152,9 @@ export default function PagesPage() {
                   <input className={inputCls} value={form.meta_description} onChange={(e) => updateForm("meta_description", e.target.value)} />
                 </div>
               </div>
+              <p className="text-xs text-text-secondary">
+                İçerikte kullanılabilen alanlar ayarlardan doldurulur: {PAGE_TOKENS.map((token) => `{{${token}}}`).join(", ")}
+              </p>
               <label className="flex items-center gap-2 text-sm text-text-primary">
                 <input type="checkbox" checked={form.is_active} onChange={(e) => updateForm("is_active", e.target.checked)} />
                 Aktif

@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
-import { formatDate, formatPrice, cn } from "@/lib/utils";
+import { formatPrice, cn } from "@/lib/utils";
 import type { Coupon } from "@/types";
 
 const emptyCoupon = {
@@ -22,7 +21,6 @@ const emptyCoupon = {
 };
 
 export default function CouponsPage() {
-  const router = useRouter();
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

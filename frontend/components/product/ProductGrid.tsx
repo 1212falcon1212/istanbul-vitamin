@@ -67,10 +67,10 @@ export default function ProductGrid({
           </svg>
         </div>
         <p className="text-text-secondary text-lg font-medium">
-          Urun bulunamadi.
+          Ürün bulunamadı.
         </p>
         <p className="text-text-secondary/70 text-sm mt-1">
-          Farkli bir kategoriyi denemeye ne dersiniz?
+          Farklı bir kategoriyi denemeye ne dersiniz?
         </p>
       </div>
     );

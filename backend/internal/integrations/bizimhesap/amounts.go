@@ -7,14 +7,18 @@ import (
 	"strconv"
 
 	"github.com/istanbulvitamin/backend/internal/models"
+	"github.com/istanbulvitamin/backend/internal/pricing"
 )
 
 func cents(amount float64) int64 { return int64(math.Round(amount * 100)) }
 func lira(amount int64) float64  { return float64(amount) / 100 }
 
-// Order item prices exclude VAT. Allocate discounts and VAT in kuruş so that
+// Legacy order item prices exclude VAT (PricesIncludeTax=false). Allocate discounts and VAT in kuruş so that
 // both the detail sums and the invoice footer reproduce the stored order.
 func (c *Client) invoiceLines(o *models.Order) ([]invoiceDetail, invoiceAmounts, error) {
+	if o.PricesIncludeTax {
+		return c.inclusiveInvoiceLines(o)
+	}
 	var subtotal, fullTaxUnits int64
 	lines := make([]invoiceDetail, 0, len(o.Items)+1)
 	for _, item := range o.Items {
@@ -128,4 +132,69 @@ func (c *Client) invoiceLines(o *models.Order) ([]invoiceDetail, invoiceAmounts,
 	}
 	return lines, invoiceAmounts{Currency: "TL", Gross: lira(grossTotal), Discount: lira(netDiscount),
 		Net: lira(netTotal), Tax: lira(invoiceTax), Total: lira(total)}, nil
+}
+
+// inclusiveInvoiceLines KDV dahil fiyatlı siparişi matrah ve KDV'ye ayırır.
+// Siparişte yazan tutarlar yeniden hesaplanıp doğrulanır; tutmazsa fatura gönderilmez.
+func (c *Client) inclusiveInvoiceLines(o *models.Order) ([]invoiceDetail, invoiceAmounts, error) {
+	fail := func(msg string) ([]invoiceDetail, invoiceAmounts, error) {
+		return nil, invoiceAmounts{}, errors.New(msg)
+	}
+	parts := make([]pricing.Line, len(o.Items))
+	var subtotal int64
+	for i, item := range o.Items {
+		rate := c.cfg.DefaultTaxRate
+		if item.TaxRate != nil {
+			rate = *item.TaxRate
+		}
+		gross := cents(item.UnitPrice) * int64(item.Quantity)
+		if item.Quantity <= 0 || item.UnitPrice < 0 || rate < 0 || rate > 100 || gross != cents(item.TotalPrice) {
+			return fail("sipariş kaleminin miktar, fiyat veya KDV bilgileri tutarsız")
+		}
+		parts[i] = pricing.Line{Gross: gross, Rate: rate}
+		subtotal += gross
+	}
+	discount, shipping := cents(o.DiscountAmount)+cents(o.CouponDiscount), cents(o.ShippingCost)
+	if subtotal != cents(o.Subtotal) {
+		return fail("ürün satırları sipariş ara toplamıyla eşleşmiyor")
+	}
+	if discount < 0 || discount > subtotal || shipping < 0 || subtotal-discount+shipping != cents(o.Total) {
+		return fail("sipariş toplamı, kayıtlı indirim ve kargo ile eşleşmiyor")
+	}
+
+	var grossTotal, netTotal, taxTotal int64
+	lines := make([]invoiceDetail, 0, len(parts)+1)
+	for i, split := range pricing.SplitLines(parts, discount) {
+		item := o.Items[i]
+		id := ""
+		if item.ProductID != nil {
+			id = strconv.FormatUint(*item.ProductID, 10)
+		}
+		before := pricing.ExcludeTax(parts[i].Gross, parts[i].Rate)
+		line := invoiceDetail{ProductID: id, ProductName: item.ProductName, Barcode: item.ProductSKU,
+			Quantity: float64(item.Quantity), UnitPrice: math.Round(float64(before)*100/float64(item.Quantity)) / 10000,
+			GrossPrice: lira(before), TaxRate: parts[i].Rate,
+			Net: lira(split.Net), Tax: lira(split.Tax), Total: lira(split.Net + split.Tax)}
+		if before > split.Net {
+			line.Discount = fmt.Sprintf("%.2f", lira(before-split.Net))
+		}
+		lines = append(lines, line)
+		grossTotal += before
+		netTotal += split.Net
+		taxTotal += split.Tax
+	}
+	if taxTotal != cents(o.TaxAmount) {
+		return fail(fmt.Sprintf("hesaplanan ürün KDV'si %.2f TL, siparişteki KDV %.2f TL; fatura gönderilmedi", lira(taxTotal), o.TaxAmount))
+	}
+	if shipping > 0 {
+		net := pricing.ExcludeTax(shipping, c.cfg.DefaultTaxRate)
+		lines = append(lines, invoiceDetail{ProductID: "shipping", ProductName: "Kargo bedeli",
+			Quantity: 1, UnitPrice: lira(net), GrossPrice: lira(net), TaxRate: c.cfg.DefaultTaxRate,
+			Net: lira(net), Tax: lira(shipping - net), Total: lira(shipping)})
+		grossTotal += net
+		netTotal += net
+		taxTotal += shipping - net
+	}
+	return lines, invoiceAmounts{Currency: "TL", Gross: lira(grossTotal), Discount: lira(grossTotal - netTotal),
+		Net: lira(netTotal), Tax: lira(taxTotal), Total: lira(netTotal + taxTotal)}, nil
 }

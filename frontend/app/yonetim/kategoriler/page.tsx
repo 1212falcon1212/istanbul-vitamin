@@ -5,7 +5,6 @@ import AdminShell from "@/components/admin/AdminShell";
 import Badge from "@/components/ui/Badge";
 import Spinner from "@/components/ui/Spinner";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import type { Category } from "@/types";
 
 interface CategoryForm {

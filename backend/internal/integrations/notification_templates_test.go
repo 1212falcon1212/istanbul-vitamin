@@ -44,3 +44,10 @@ func TestOrderDetailsAndSafeImages(t *testing.T) {
 		}
 	}
 }
+
+func TestIncludedTaxIsNotShownAsExtraCharge(t *testing.T) {
+	d := OrderMail{Number: "TEST", Total: 439.9, Subtotal: 400, Tax: 66.67, Shipping: 39.9, TaxIncluded: true, Items: []OrderMailItem{{Name: "Ürün", Quantity: 1, UnitPrice: 400, Total: 400}}}
+	if _, body := OrderEventEmail("order_received", d); !strings.Contains(body, "Fiyata dahil ürün KDV’si") {
+		t.Fatal("KDV ek ücret gibi görünüyor")
+	}
+}

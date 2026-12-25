@@ -7,21 +7,18 @@ import { useCart } from "@/lib/cart";
 import { useCartDrawer } from "@/lib/cart-drawer";
 import { formatPrice, cn } from "@/lib/utils";
 import Spinner from "@/components/ui/Spinner";
-import { api } from "@/lib/api";
-
-const FREE_SHIPPING_THRESHOLD = 500;
+import { useSettings } from "@/lib/settings";
+import { shippingRates } from "@/lib/checkout-pricing";
 
 export default function CartDrawer() {
   const dialogRef = useRef<HTMLElement>(null);
   const { isOpen, close } = useCartDrawer();
-  const { items, subtotal, itemCount, isLoading, updateItem, removeItem } =
+  const { items, subtotal, itemCount, isLoading, updateItem, removeItem, coupon, applyCoupon, removeCoupon } =
     useCart();
 
-  const [coupon, setCoupon] = useState("");
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [couponApplied, setCouponApplied] = useState("");
-  const [couponLoading, setCouponLoading] = useState(false);
-  const [couponError, setCouponError] = useState("");
+  const { settings } = useSettings();
+  const freeShippingOver = shippingRates(settings).freeOver;
+  const [couponInput, setCouponInput] = useState("");
 
   useEffect(() => {
     if (isOpen) document.body.style.overflow = "hidden";
@@ -50,45 +47,10 @@ export default function CartDrawer() {
 
   const remainingForFreeShipping = Math.max(
     0,
-    FREE_SHIPPING_THRESHOLD - subtotal
+    freeShippingOver - subtotal
   );
-  const progress = Math.min(100, (subtotal / FREE_SHIPPING_THRESHOLD) * 100);
-  const total = Math.max(0, subtotal - couponDiscount);
-
-  async function handleApplyCoupon() {
-    const code = coupon.trim();
-    if (!code) return;
-    setCouponLoading(true);
-    setCouponError("");
-    try {
-      const sessionId =
-        typeof window !== "undefined"
-          ? localStorage.getItem("cart_session_id")
-          : null;
-      const res = await api.post<{ discount_amount: number }>(
-        "/cart/coupon",
-        { code },
-        { headers: sessionId ? { "X-Session-ID": sessionId } : {} }
-      );
-      const amount = Number(res.data?.discount_amount);
-      if (Number.isFinite(amount) && amount > 0) {
-        setCouponDiscount(amount);
-        setCouponApplied(code);
-      } else {
-        setCouponError("Kupon uygulanamadı");
-        setCouponDiscount(0);
-        setCouponApplied("");
-      }
-    } catch (err) {
-      setCouponError(
-        err instanceof Error ? err.message : "Kupon uygulanamadı"
-      );
-      setCouponDiscount(0);
-      setCouponApplied("");
-    } finally {
-      setCouponLoading(false);
-    }
-  }
+  const progress = Math.min(100, freeShippingOver > 0 ? (subtotal / freeShippingOver) * 100 : 100);
+  const total = Math.max(0, subtotal - coupon.discount);
 
   return (
     <>
@@ -145,7 +107,7 @@ export default function CartDrawer() {
               <p className="text-xs text-text-primary leading-relaxed">
                 {remainingForFreeShipping > 0 ? (
                   <>
-                    <strong>{formatPrice(FREE_SHIPPING_THRESHOLD)}</strong> ve
+                    <strong>{formatPrice(freeShippingOver)}</strong> ve
                     üzeri ücretsiz kargodan yararlanmak için sepete eklemeniz
                     gereken tutar{" "}
                     <strong className="text-primary">
@@ -201,7 +163,7 @@ export default function CartDrawer() {
                 const img =
                   item.product?.images?.find((i) => i.is_primary)?.image_url ??
                   item.product?.images?.[0]?.image_url ??
-                  "/placeholder-product.png";
+                  "/placeholder-product.svg";
                 const price = item.variant?.price ?? item.product?.price ?? 0;
                 return (
                   <li key={item.id} className="py-4 flex gap-3">
@@ -294,18 +256,17 @@ export default function CartDrawer() {
         {items.length > 0 && (
           <footer className="border-t border-border px-6 py-5 space-y-3 bg-white">
             <div>
-              {couponApplied ? (
+              {coupon.code ? (
                 <div className="flex items-center justify-between bg-emerald-50 text-emerald-700 rounded-lg px-3 py-2 text-xs">
                   <span>
-                    <strong>{couponApplied}</strong> uygulandı (
-                    {formatPrice(couponDiscount)})
+                    <strong>{coupon.code}</strong> uygulandı (
+                    {formatPrice(coupon.discount)})
                   </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setCouponApplied("");
-                      setCouponDiscount(0);
-                      setCoupon("");
+                      removeCoupon();
+                      setCouponInput("");
                     }}
                     className="text-emerald-600 hover:text-emerald-800"
                     aria-label="Kaldır"
@@ -319,23 +280,23 @@ export default function CartDrawer() {
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    value={coupon}
-                    onChange={(e) => setCoupon(e.target.value.toUpperCase())}
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
                     placeholder="Kupon kodu"
                     className="flex-1 h-10 px-3 rounded-lg border border-border bg-white text-xs focus:outline-none focus:border-primary transition"
                   />
                   <button
                     type="button"
-                    onClick={handleApplyCoupon}
-                    disabled={couponLoading || !coupon.trim()}
+                    onClick={() => applyCoupon(couponInput)}
+                    disabled={coupon.loading || !couponInput.trim()}
                     className="px-3 h-10 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-hover transition disabled:opacity-50"
                   >
-                    {couponLoading ? "…" : "Uygula"}
+                    {coupon.loading ? "…" : "Uygula"}
                   </button>
                 </div>
               )}
-              {couponError && (
-                <p className="text-[10px] text-accent-rose mt-1">{couponError}</p>
+              {coupon.error && (
+                <p className="text-[10px] text-accent-rose mt-1">{coupon.error}</p>
               )}
             </div>
 

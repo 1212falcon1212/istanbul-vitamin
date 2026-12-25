@@ -1,11 +1,18 @@
-"use client";
-
+import type { Metadata } from "next";
+import { fetchInitialListing } from "@/lib/listing";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
 import ProductListing from "@/components/product/ProductListing";
 
-export default function MagazaPage() {
+export const metadata: Metadata = {
+  title: "Mağaza",
+  description: "Dermokozmetik, cilt bakımı, saç bakımı, vitamin ve güneş ürünlerini marka, kategori ve fiyata göre keşfedin.",
+  alternates: { canonical: "/magaza" },
+};
+
+export default async function MagazaPage() {
+  const initial = await fetchInitialListing();
   return (
     <div className="flex flex-col min-h-screen">
       <Header />
@@ -20,7 +27,7 @@ export default function MagazaPage() {
             </p>
           </div>
 
-          <ProductListing />
+          <ProductListing initial={initial} />
         </div>
       </main>
       <Footer />

@@ -150,6 +150,7 @@ export interface Order {
   shipping_cost: number;
   discount_amount: number;
   tax_amount: number;
+  prices_include_tax?: boolean;
   total: number;
   coupon_code?: string;
   coupon_discount: number;

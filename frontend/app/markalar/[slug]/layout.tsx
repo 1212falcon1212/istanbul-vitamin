@@ -1,19 +1,14 @@
 import { serializeJsonLd } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import type { Brand } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import { notFound } from "next/navigation";
+import { fetchEntity } from "@/lib/fetch-api";
+import { metaDescription, pageTitle, siteBase } from "@/lib/seo";
 
 type Props = {
   params: Promise<{ slug: string }>;
   children: React.ReactNode;
 };
-
-function getSiteBase(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
-    /\/+$/,
-    ""
-  );
-}
 
 export async function generateMetadata({
   params,
@@ -21,25 +16,25 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const brand = await fetchAPI<Brand>(`/brands/${slug}`);
-  const base = getSiteBase();
+  const brand = await fetchEntity<Brand>(`/brands/${encodeURIComponent(decodeURIComponent(slug))}`);
+  const base = siteBase();
 
   if (!brand) {
     return {
       title: "Marka bulunamadı",
-      alternates: { canonical: `${base}/markalar/${slug}` },
       robots: { index: false, follow: false },
     };
   }
 
   const canonical = `${base}/markalar/${brand.slug}`;
-  const description =
-    brand.meta_description ||
-    brand.description ||
-    `${brand.name} dermokozmetik ürünleri - İstanbul Vitamin`;
+  const description = metaDescription(
+    brand.meta_description,
+    brand.description,
+    `${brand.name} ürünlerini ve güncel fiyatlarını inceleyin; İstanbul Vitamin'den güvenle sipariş verin.`
+  );
 
   return {
-    title: brand.meta_title || `${brand.name} Ürünleri`,
+    title: pageTitle(brand.meta_title || `${brand.name} Ürünleri`),
     description,
     alternates: { canonical },
     openGraph: {
@@ -54,11 +49,11 @@ export async function generateMetadata({
 
 export default async function BrandLayout({ params, children }: Props) {
   const { slug } = await params;
-  const brand = await fetchAPI<Brand>(`/brands/${slug}`);
-  const base = getSiteBase();
+  const brand = await fetchEntity<Brand>(`/brands/${encodeURIComponent(decodeURIComponent(slug))}`);
+  if (!brand) notFound();
+  const base = siteBase();
 
-  const breadcrumbLd = brand
-    ? {
+  const breadcrumbLd = {
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
         itemListElement: [
@@ -81,17 +76,14 @@ export default async function BrandLayout({ params, children }: Props) {
             item: `${base}/markalar/${brand.slug}`,
           },
         ],
-      }
-    : null;
+      };
 
   return (
     <>
-      {breadcrumbLd && (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbLd) }}
-        />
-      )}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbLd) }}
+      />
       {children}
     </>
   );

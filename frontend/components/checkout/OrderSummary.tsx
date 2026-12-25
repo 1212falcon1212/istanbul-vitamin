@@ -29,7 +29,7 @@ export default function OrderSummary({
           const imageUrl =
             item.product?.images?.find((img) => img.is_primary)?.image_url ||
             item.product?.images?.[0]?.image_url ||
-            "/placeholder-product.png";
+            "/placeholder-product.svg";
           const price = item.variant?.price ?? item.product?.price ?? 0;
 
           return (

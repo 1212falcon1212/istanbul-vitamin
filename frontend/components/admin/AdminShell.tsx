@@ -231,9 +231,11 @@ function NavGroup({
   onLeafClick: () => void;
 }) {
   const [open, setOpen] = useState(groupActive);
-  useEffect(() => {
+  const [wasActive, setWasActive] = useState(groupActive);
+  if (wasActive !== groupActive) {
+    setWasActive(groupActive);
     if (groupActive) setOpen(true);
-  }, [groupActive]);
+  }
 
   const Icon = entry.icon;
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminShell from "@/components/admin/AdminShell";
 import { api } from "@/lib/api";
@@ -43,7 +42,6 @@ const syncStatusColors: Record<string, string> = {
 };
 
 export default function MarketplacePage() {
-  const router = useRouter();
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

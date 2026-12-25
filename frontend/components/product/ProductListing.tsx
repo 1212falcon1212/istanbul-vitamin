@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Brand, Category, Product } from "@/types";
 import ProductCard from "./ProductCard";
 import Spinner from "@/components/ui/Spinner";
+import type { InitialListing } from "@/lib/listing";
 
 export type SortOption =
   | "newest"
@@ -36,6 +37,8 @@ interface SubcategoryLink {
 
 interface ProductListingProps {
   mobileRows?: boolean;
+  /** Sunucuda getirilen ilk sayfa. */
+  initial?: InitialListing;
   locked?: LockedFilters;
   showBrandFilter?: boolean;
   showCategoryFilter?: boolean;
@@ -52,6 +55,7 @@ const PER_PAGE = 24;
 
 export default function ProductListing({
   mobileRows = false,
+  initial,
   locked = {},
   showBrandFilter = true,
   showCategoryFilter = true,
@@ -60,12 +64,13 @@ export default function ProductListing({
   subcategoriesTitle = "Alt Kategoriler",
 }: ProductListingProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<Product[]>(initial?.products ?? []);
+  const [total, setTotal] = useState(initial?.total ?? 0);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
+  const [hasMore, setHasMore] = useState(initial?.hasMore ?? true);
   const [sort, setSort] = useState<SortOption>("newest");
 
   // Filter state
@@ -166,7 +171,9 @@ export default function ProductListing({
   const loadingRef = useRef(false);
   const previousFilter = useRef(filterKey);
   const requestUrl = buildUrl(page);
+  const hydrated = useRef(Boolean(initial));
   useEffect(() => {
+    if (hydrated.current) { hydrated.current = false; return; }
     const changed = previousFilter.current !== filterKey;
     previousFilter.current = filterKey;
     if (changed) {
@@ -187,6 +194,7 @@ export default function ProductListing({
         if (controller.signal.aborted) return;
         const list: Product[] = Array.isArray(json.data) ? json.data : json.data?.products ?? [];
         setProducts(prev => page === 1 ? list : [...prev, ...list.filter(p => !prev.some(old => old.id === p.id))]);
+        setTotal(json.pagination?.total ?? list.length);
         setHasMore(page < (json.pagination?.total_pages ?? 1) && list.length > 0);
       })
       .catch(err => {
@@ -371,7 +379,7 @@ export default function ProductListing({
         <div className="theme-toolbar flex items-center justify-between mb-4 gap-3">
           <p className="text-sm text-text-secondary">
             {products.length > 0
-              ? `${products.length} ürün görüntüleniyor`
+              ? `${total.toLocaleString("tr-TR")} ürün`
               : loading
                 ? "Yükleniyor..."
                 : ""}

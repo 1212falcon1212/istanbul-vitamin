@@ -35,7 +35,7 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0);
   const pending = useRef(new Set<number>());
   const idsRef = useRef(ids);
-  idsRef.current = ids;
+  useEffect(() => { idsRef.current = ids; }, [ids]);
 
   useEffect(() => {
     const version = ++generation.current;

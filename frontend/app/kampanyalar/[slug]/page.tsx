@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import type { Campaign } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import { fetchEntity } from "@/lib/fetch-api";
+import { metaDescription, pageTitle } from "@/lib/seo";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
@@ -14,18 +15,20 @@ type Props = {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const campaign = await fetchAPI<Campaign>(`/campaigns/${slug}`);
+  const campaign = await fetchEntity<Campaign>(`/campaigns/${encodeURIComponent(decodeURIComponent(slug))}`);
 
   if (!campaign) {
-    return { title: "Kampanya Bulunamadi" };
+    return { title: "Kampanya Bulunamadı", robots: { index: false, follow: false } };
   }
 
   return {
-    title: campaign.meta_title || campaign.name,
-    description:
-      campaign.meta_description ||
-      campaign.description ||
-      `${campaign.name} kampanyasi - İstanbul Vitamin`,
+    title: pageTitle(campaign.meta_title || campaign.name),
+    alternates: { canonical: `/kampanyalar/${campaign.slug}` },
+    description: metaDescription(
+      campaign.meta_description,
+      campaign.description,
+      `${campaign.name} kampanyasındaki ürünler ve fiyatları - İstanbul Vitamin`
+    ),
     openGraph: {
       title: campaign.name,
       description: campaign.description || undefined,
@@ -38,7 +41,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function CampaignDetailPage({ params }: Props) {
   const { slug } = await params;
-  const campaign = await fetchAPI<Campaign>(`/campaigns/${slug}`);
+  const campaign = await fetchEntity<Campaign>(`/campaigns/${encodeURIComponent(decodeURIComponent(slug))}`);
 
   if (!campaign) {
     notFound();
@@ -85,8 +88,8 @@ export default async function CampaignDetailPage({ params }: Props) {
               {campaign.discount_type && campaign.discount_value && (
                 <span className="inline-flex items-center px-4 py-1.5 rounded-full bg-red-50 text-red-600 text-sm font-medium">
                   {campaign.discount_type === "percentage"
-                    ? `%${campaign.discount_value} Indirim`
-                    : `${campaign.discount_value} TL Indirim`}
+                    ? `%${campaign.discount_value} İndirim`
+                    : `${campaign.discount_value} TL İndirim`}
                 </span>
               )}
               {campaign.expires_at && (
@@ -104,7 +107,7 @@ export default async function CampaignDetailPage({ params }: Props) {
           ) : (
             <div className="flex flex-col items-center justify-center py-16">
               <p className="text-text-secondary text-lg">
-                Bu kampanyaya ait urun bulunmuyor.
+                Bu kampanyaya ait ürün bulunmuyor.
               </p>
             </div>
           )}

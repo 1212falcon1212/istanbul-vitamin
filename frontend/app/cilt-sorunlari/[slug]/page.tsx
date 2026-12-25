@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { fetchAPI } from "@/lib/fetch-api";
+import { fetchInitialListing } from "@/lib/listing";
+import { pageTitle } from "@/lib/seo";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
@@ -33,7 +35,7 @@ async function getConcern(slug: string): Promise<Concern | null> {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const concern = await getConcern(slug);
-  if (!concern) return { title: "Cilt sorunu bulunamadı" };
+  if (!concern) return { title: "Cilt sorunu bulunamadı", robots: { index: false, follow: false } };
 
   const title =
     concern.meta_title || `${concern.name} için Ürünler — Dermokozmetik Çözümler`;
@@ -42,7 +44,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     `${concern.name} cilt sorununa özel dermatoloji onaylı dermokozmetik ürünler İstanbul Vitamin'de.`;
 
   return {
-    title,
+    title: pageTitle(title),
     description,
     alternates: { canonical: `/cilt-sorunlari/${concern.slug}` },
     openGraph: { title, description, type: "website" },
@@ -53,6 +55,7 @@ export default async function ConcernPage({ params }: Props) {
   const { slug } = await params;
   const concern = await getConcern(slug);
   if (!concern) notFound();
+  const initial = await fetchInitialListing({ concern: concern.slug });
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -61,7 +64,7 @@ export default async function ConcernPage({ params }: Props) {
         <div className="max-w-7xl mx-auto px-4 py-4">
           <Breadcrumb
             items={[
-              { label: "Cilt Sorunları", href: "/cilt-sorunlari" },
+              { label: "Cilt Sorunları" },
               { label: concern.name },
             ]}
           />
@@ -83,7 +86,7 @@ export default async function ConcernPage({ params }: Props) {
             )}
           </header>
 
-          <ProductListing locked={{ concern: concern.slug }} />
+          <ProductListing key={concern.id} initial={initial} locked={{ concern: concern.slug }} />
         </div>
       </main>
       <Footer />

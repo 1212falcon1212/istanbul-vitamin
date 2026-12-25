@@ -10,7 +10,8 @@ import Breadcrumb from "@/components/layout/Breadcrumb";
 export const metadata: Metadata = {
   title: "Kampanyalar",
   description:
-    "İstanbul Vitamin kampanyalari ve indirimli dermokozmetik urunleri. Firsatlari kacirmayin!",
+    "İstanbul Vitamin kampanyaları ve indirimli dermokozmetik ürünleri. Fırsatları kaçırmayın!",
+  alternates: { canonical: "/kampanyalar" },
 };
 
 export default async function KampanyalarPage() {
@@ -52,7 +53,7 @@ export default async function KampanyalarPage() {
                 />
               </svg>
               <p className="text-text-secondary text-lg">
-                Henuz aktif kampanya bulunmuyor.
+                Henüz aktif kampanya bulunmuyor.
               </p>
             </div>
           ) : (
@@ -107,8 +108,8 @@ export default async function KampanyalarPage() {
                       <div className="mt-3">
                         <span className="inline-flex items-center px-3 py-1 rounded-full bg-red-50 text-red-600 text-sm font-medium">
                           {campaign.discount_type === "percentage"
-                            ? `%${campaign.discount_value} Indirim`
-                            : `${campaign.discount_value} TL Indirim`}
+                            ? `%${campaign.discount_value} İndirim`
+                            : `${campaign.discount_value} TL İndirim`}
                         </span>
                       </div>
                     )}

@@ -3,7 +3,8 @@ import { serializeJsonLd } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { Product } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import { fetchAPI, fetchEntity } from "@/lib/fetch-api";
+import { metaDescription, pageTitle, siteBase } from "@/lib/seo";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
@@ -12,38 +13,34 @@ import SimilarProducts from "@/components/product/SimilarProducts";
 
 type Props = { params: Promise<{ slug: string }> };
 
-function getSiteBase(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
-    /\/+$/,
-    ""
-  );
-}
-
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const product = await fetchAPI<Product>(`/products/${slug}`);
-  const base = getSiteBase();
+  const product = await fetchEntity<Product>(`/products/${encodeURIComponent(decodeURIComponent(slug))}`);
+  const base = siteBase();
 
   if (!product) {
     return {
       title: "Ürün Bulunamadı",
-      alternates: { canonical: `${base}/urun/${slug}` },
       robots: { index: false, follow: false },
     };
   }
 
   const canonical = `${base}/urun/${product.slug}`;
 
+  const description = metaDescription(
+    product.meta_description,
+    product.short_description,
+    product.description,
+    `${product.name} fiyatı ve ürün bilgileri. Orijinal ürün, güvenli ödeme ve hızlı kargo ile İstanbul Vitamin'de.`
+  );
+
   return {
-    title: product.meta_title || product.name,
-    description:
-      product.meta_description ||
-      product.short_description ||
-      `${product.name} - İstanbul Vitamin'de en uygun fiyatlarla.`,
+    title: pageTitle(product.meta_title || product.name),
+    description,
     alternates: { canonical },
     openGraph: {
       title: product.name,
-      description: product.short_description || undefined,
+      description,
       type: "website",
       url: canonical,
       images: product.images?.[0]?.image_url
@@ -55,7 +52,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function ProductDetailPage({ params }: Props) {
   const { slug } = await params;
-  const product = await fetchAPI<Product>(`/products/${slug}`);
+  const product = await fetchEntity<Product>(`/products/${encodeURIComponent(decodeURIComponent(slug))}`);
   if (!product) notFound();
 
   const breadcrumbItems: { label: string; href?: string }[] = [];
@@ -76,14 +73,14 @@ export default async function ProductDetailPage({ params }: Props) {
     .filter((p) => p.id !== product.id)
     .slice(0, 12);
 
-  const base = getSiteBase();
+  const base = siteBase();
   const productUrl = `${base}/urun/${product.slug}`;
 
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
     name: product.name,
-    description: product.short_description || product.description || "",
+    description: metaDescription(product.short_description, product.description, product.name),
     sku: product.sku,
     image: product.images?.map((img) => img.image_url) || [],
     brand: product.brand

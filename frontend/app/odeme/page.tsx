@@ -7,7 +7,8 @@ import Link from "next/link";
 import Image from "next/image";
 import { useAuth } from "@/lib/auth";
 import { useCart } from "@/lib/cart";
-import { api } from "@/lib/api";
+import { api, APIError } from "@/lib/api";
+import { checkoutTotals, shippingCost, shippingRates } from "@/lib/checkout-pricing";
 import type { Address } from "@/types";
 import AddressForm from "@/components/checkout/AddressForm";
 import { addressLine } from "@/lib/address-line";
@@ -15,9 +16,6 @@ import PaymentForm from "@/components/checkout/PaymentForm";
 import Spinner from "@/components/ui/Spinner";
 import { cn, formatPrice, resolveImageUrl } from "@/lib/utils";
 import { useSettings } from "@/lib/settings";
-
-const FREE_SHIPPING_THRESHOLD = 500;
-const SHIPPING_COST = 39.9;
 
 type Step = "address" | "shipping" | "payment";
 
@@ -45,8 +43,8 @@ interface ShippingMethod {
 export default function OdemePage() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
-  const { cartId, items, subtotal, updateItem, removeItem } = useCart();
-  const { settings } = useSettings();
+  const { cartId, items, subtotal, isLoading: cartLoading, updateItem, removeItem, refreshCart, coupon, applyCoupon, removeCoupon } = useCart();
+  const { settings, reload: reloadSettings } = useSettings();
   const [preferredMethod, setPaymentMethod] = useState("credit_card");
   const cardReady = settings.paytr_card_available === "true";
   const paymentMethod = !cardReady && settings.bank_transfer_enabled === "true" ? "bank_transfer" : preferredMethod;
@@ -69,41 +67,42 @@ export default function OdemePage() {
   const [billingData, setBillingData] = useState<ShippingData | null>(null);
   const [showNewBillingAddress, setShowNewBillingAddress] = useState(false);
 
-  const [couponCode, setCouponCode] = useState("");
-  const [couponApplied, setCouponApplied] = useState("");
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [couponError, setCouponError] = useState("");
-  const [couponLoading, setCouponLoading] = useState(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [accepted, setAccepted] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
 
-  const shippingMethods: ShippingMethod[] = useMemo(
-    () => [
-      {
-        id: "standard",
-        label: "Standart Kargo",
-        desc: "Yurtiçi Kargo ile teslimat",
-        duration: "2-3 iş günü",
-        price: subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_COST,
-      },
-      {
-        id: "express",
-        label: "Hızlı Kargo",
-        desc: "Aynı gün kargoya verilir",
-        duration: "1 iş günü",
-        price: 59.9,
-      },
-    ],
-    [subtotal]
-  );
+  const rates = useMemo(() => shippingRates(settings), [settings]);
+  const shippingMethods: ShippingMethod[] = [
+    {
+      id: "standard",
+      label: "Standart Kargo",
+      desc: "Aras Kargo ile teslimat",
+      duration: "2-3 iş günü",
+      price: shippingCost(rates, "standard", subtotal),
+    },
+    {
+      id: "express",
+      label: "Hızlı Kargo",
+      desc: "Aynı gün kargoya verilir",
+      duration: "1 iş günü",
+      price: rates.express,
+    },
+  ];
   const [selectedShipping, setSelectedShipping] = useState<string>("standard");
-  const shippingCost = useMemo(
-    () => shippingMethods.find((s) => s.id === selectedShipping)?.price ?? 0,
-    [selectedShipping, shippingMethods]
+  const totals = useMemo(
+    () => checkoutTotals(
+      items.map((item) => ({
+        gross: (item.variant?.price ?? item.product?.price ?? 0) * item.quantity,
+        rate: item.product?.tax_rate ?? 20,
+      })),
+      coupon.discount,
+      shippingCost(rates, selectedShipping, subtotal)
+    ),
+    [items, coupon.discount, rates, selectedShipping, subtotal]
   );
 
   const trackedCheckout = useRef(false);
   useEffect(() => { if (isAuthenticated && items.length && !trackedCheckout.current) { trackedCheckout.current=true; trackCommerce("begin_checkout", items.map(i=>({item_id:String(i.product_id),price:i.variant?.price ?? i.product?.price ?? 0,quantity:i.quantity}))); } }, [isAuthenticated,items]);
-
-  const total = Math.max(0, subtotal - couponDiscount) + shippingCost;
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -142,10 +141,10 @@ export default function OdemePage() {
   }, [isAuthenticated]);
 
   useEffect(() => {
-    if (!authLoading && isAuthenticated && !loadingData && items.length === 0) {
+    if (!authLoading && isAuthenticated && !loadingData && !cartLoading && !isSubmitting && items.length === 0) {
       router.replace("/magaza");
     }
-  }, [authLoading, isAuthenticated, loadingData, items.length, router]);
+  }, [authLoading, isAuthenticated, loadingData, cartLoading, isSubmitting, items.length, router]);
 
   function addrToShippingData(addr: Address): ShippingData {
     return {
@@ -174,47 +173,20 @@ export default function OdemePage() {
     setShowNewBillingAddress(false);
   }
 
-  async function handleApplyCoupon() {
-    const code = couponCode.trim();
-    if (!code) return;
-    setCouponLoading(true);
-    setCouponError("");
-    try {
-      const sessionId =
-        typeof window !== "undefined"
-          ? localStorage.getItem("cart_session_id")
-          : null;
-      const res = await api.post<{ discount_amount: number }>(
-        "/cart/coupon",
-        { code },
-        { headers: sessionId ? { "X-Session-ID": sessionId } : {} }
-      );
-      const amount = Number(res.data?.discount_amount);
-      if (Number.isFinite(amount) && amount > 0) {
-        setCouponDiscount(amount);
-        setCouponApplied(code);
-      } else {
-        setCouponError("Kupon uygulanamadı");
-        setCouponDiscount(0);
-        setCouponApplied("");
-      }
-    } catch (err) {
-      setCouponError(
-        err instanceof Error ? err.message : "Kupon uygulanamadı"
-      );
-    } finally {
-      setCouponLoading(false);
-    }
-  }
-
   async function handlePaymentSubmit(paymentData: {
     card_number: string;
     expiry: string;
     cvv: string;
     holder_name: string;
   }) {
-    if (!shippingData) return;
+    if (!shippingData || isSubmitting) return;
+    setCheckoutError("");
+    if (!accepted) {
+      setCheckoutError("Devam etmek için sözleşmeleri onaylamanız gerekir.");
+      return;
+    }
     setIsSubmitting(true);
+    let leaving = false;
 
     try {
       if (!cartId) {
@@ -251,6 +223,8 @@ export default function OdemePage() {
           customer_note: "",
           installment_count: 1,
           shipping_method: selectedShipping,
+          coupon_code: coupon.code,
+          expected_total: totals.total,
         }
       );
 
@@ -260,6 +234,7 @@ export default function OdemePage() {
 
       if (order?.id) {
         if (paymentMethod === "bank_transfer") {
+          leaving = true;
           router.push(`/odeme/basarili?order=${encodeURIComponent(order.order_number)}&method=bank_transfer`);
           return;
         }
@@ -269,6 +244,7 @@ export default function OdemePage() {
         });
         const payment = result.data?.payment;
         if (payment?.status === "success") {
+          leaving = true;
           router.push(`/odeme/basarili?order=${encodeURIComponent(order.order_number)}`);
           return;
         }
@@ -288,21 +264,28 @@ export default function OdemePage() {
           form.appendChild(input);
         }
         document.body.appendChild(form);
+        leaving = true;
         form.submit();
         form.remove();
       } else {
         throw new Error("Sipariş oluşturulamadı");
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Bilinmeyen hata";
-      console.error("[checkout] sipariş/ödeme hatası:", err);
-      router.push(`/odeme/basarisiz?reason=${encodeURIComponent(msg)}`);
+      // Sayfada kal: adres ve kargo seçimi kaybolmasın. Sunucu, ödemesi başlamayan
+      // siparişin ürünlerini sepete geri koyduğu için sepeti yeniden okuruz.
+      setCheckoutError(err instanceof Error ? err.message : "Siparişiniz oluşturulamadı, lütfen tekrar deneyin.");
+      await refreshCart();
+      if (err instanceof APIError && err.status === 409) {
+        await reloadSettings();
+        if (coupon.code) await applyCoupon(coupon.code);
+      }
     } finally {
-      setIsSubmitting(false);
+      // Başka sayfaya geçerken düğme kilitli kalır; ikinci tıklama yeni sipariş açmaz.
+      if (!leaving) setIsSubmitting(false);
     }
   }
 
-  if (authLoading || loadingData) {
+  if (authLoading || loadingData || (cartLoading && items.length === 0 && !isSubmitting)) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Spinner size="lg" />
@@ -811,6 +794,16 @@ export default function OdemePage() {
                     <label><input type="radio" name="paymentMethod" checked={paymentMethod === "bank_transfer"} onChange={() => setPaymentMethod("bank_transfer")} /> Havale / EFT</label>
                   </fieldset>
                 )}
+                <label className="mb-6 flex items-start gap-3 rounded-xl border border-border p-4 text-sm text-text-primary">
+                  <input type="checkbox" checked={accepted} disabled={isSubmitting} onChange={(e) => { setAccepted(e.target.checked); setCheckoutError(""); }} className="mt-0.5 h-4 w-4 shrink-0 accent-primary" />
+                  <span>
+                    <Link href="/on-bilgilendirme-formu" target="_blank" className="text-primary underline">Ön Bilgilendirme Formu</Link>
+                    {"’nu ve "}
+                    <Link href="/mesafeli-satis-sozlesmesi" target="_blank" className="text-primary underline">Mesafeli Satış Sözleşmesi</Link>
+                    {"’ni okudum, onaylıyorum. Siparişin ödeme yükümlülüğü doğurduğunu biliyorum."}
+                  </span>
+                </label>
+                {checkoutError && <p role="alert" className="first-letter:uppercase mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{checkoutError}</p>}
                 {paymentMethod === "bank_transfer" ? <div className="space-y-3 rounded-xl border p-4">
                   <p>{settings.bank_transfer_bank} — {settings.bank_transfer_holder}</p>
                   <p className="break-all font-mono">{settings.bank_transfer_iban}</p>
@@ -843,7 +836,7 @@ export default function OdemePage() {
                   const img =
                     item.product?.images?.find((i) => i.is_primary)?.image_url ??
                     item.product?.images?.[0]?.image_url ??
-                    "/placeholder-product.png";
+                    "/placeholder-product.svg";
                   const price =
                     item.variant?.price ?? item.product?.price ?? 0;
                   return (
@@ -924,17 +917,16 @@ export default function OdemePage() {
 
               {/* Coupon */}
               <div>
-                {couponApplied ? (
+                {coupon.code ? (
                   <div className="flex items-center justify-between bg-emerald-50 text-emerald-700 rounded-xl px-4 py-3 text-sm">
                     <span>
-                      <strong>{couponApplied}</strong> uygulandı (
-                      {formatPrice(couponDiscount)})
+                      <strong>{coupon.code}</strong> uygulandı (
+                      {formatPrice(coupon.discount)})
                     </span>
                     <button
                       onClick={() => {
-                        setCouponApplied("");
-                        setCouponDiscount(0);
-                        setCouponCode("");
+                        removeCoupon();
+                        setCouponInput("");
                       }}
                       className="text-emerald-600 hover:text-emerald-800"
                       aria-label="Kaldır"
@@ -946,25 +938,25 @@ export default function OdemePage() {
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      value={couponCode}
+                      value={couponInput}
                       onChange={(e) =>
-                        setCouponCode(e.target.value.toUpperCase())
+                        setCouponInput(e.target.value.toUpperCase())
                       }
-                      placeholder="İndirim kodu veya hediye kartı"
+                      placeholder="İndirim kodu"
                       className="flex-1 h-12 px-4 rounded-xl border border-border bg-white text-sm focus:outline-none focus:border-text-primary transition"
                     />
                     <button
-                      onClick={handleApplyCoupon}
-                      disabled={couponLoading || !couponCode.trim()}
+                      onClick={() => applyCoupon(couponInput)}
+                      disabled={coupon.loading || !couponInput.trim()}
                       className="px-5 h-12 rounded-xl bg-bg-primary border border-border text-sm font-semibold text-text-secondary hover:text-text-primary hover:border-text-primary transition disabled:opacity-50"
                     >
-                      {couponLoading ? "…" : "Uygula"}
+                      {coupon.loading ? "…" : "Uygula"}
                     </button>
                   </div>
                 )}
-                {couponError && (
+                {coupon.error && (
                   <p className="text-[11px] text-accent-rose mt-1">
-                    {couponError}
+                    {coupon.error}
                   </p>
                 )}
               </div>
@@ -974,28 +966,28 @@ export default function OdemePage() {
                 <div className="flex items-baseline justify-between">
                   <span className="text-text-primary">Alt toplam</span>
                   <span className="text-text-primary price">
-                    {formatPrice(subtotal)}
+                    {formatPrice(totals.subtotal)}
                   </span>
                 </div>
-                {couponDiscount > 0 && (
+                {totals.discount > 0 && (
                   <div className="flex items-baseline justify-between">
                     <span className="text-text-secondary">İndirim</span>
                     <span className="text-emerald-600 price">
-                      −{formatPrice(couponDiscount)}
+                      −{formatPrice(totals.discount)}
                     </span>
                   </div>
                 )}
                 <div className="flex items-baseline justify-between">
                   <span className="text-text-primary inline-flex items-center gap-1">
                     Kargo
-                    <span className="inline-flex items-center justify-center w-4 h-4 rounded-full border border-text-secondary/50 text-[10px] text-text-secondary cursor-help" title="Kargo ücreti ödeme bölümünde belirlenir.">
+                    <span className="inline-flex items-center justify-center w-4 h-4 rounded-full border border-text-secondary/50 text-[10px] text-text-secondary cursor-help" title="Kargo ücreti seçtiğiniz teslimat yöntemine göre belirlenir.">
                       ?
                     </span>
                   </span>
                   <span className="text-text-primary price">
-                    {shippingCost === 0
+                    {totals.shipping === 0
                       ? "Ücretsiz"
-                      : formatPrice(shippingCost)}
+                      : formatPrice(totals.shipping)}
                   </span>
                 </div>
               </div>
@@ -1006,12 +998,11 @@ export default function OdemePage() {
                   Toplam
                 </p>
                 <p className="font-display text-2xl text-text-primary price">
-                  {formatPrice(total)}
+                  {formatPrice(totals.total)}
                 </p>
               </div>
               <p className="text-[12px] text-text-secondary -mt-4">
-                {Math.round(total * 0.18 * 100) / 100}{" "}
-                {total >= 0 ? "TL" : ""} KDV dahil
+                Ürün fiyatlarına {formatPrice(totals.tax)} KDV dahildir.
               </p>
             </div>
           </aside>

@@ -198,10 +198,12 @@ export default function Header({ cartItemCount: cartItemCountProp }: HeaderProps
   }, []);
 
   // --- Close mobile drawer on route change ---
-  useEffect(() => {
+  const [shownPath, setShownPath] = useState(pathname);
+  if (shownPath !== pathname) {
+    setShownPath(pathname);
     setMobileOpen(false);
     setCategoryOpen(false);
-  }, [pathname]);
+  }
 
   // --- Lock body scroll when mobile drawer is open ---
   useEffect(() => {

@@ -28,7 +28,7 @@ export default function ArasShipmentPanel({ order, onChange }: Props) {
 
   const hasShipment = !!order.aras_integration_code;
   const hasTracking = !!order.tracking_number;
-  const canShip = order.status === "pending" && !hasShipment;
+  const canShip = order.status === "pending" && order.payment_status === "paid" && !hasShipment;
   const canCancel =
     hasShipment &&
     order.status !== "cancelled" &&

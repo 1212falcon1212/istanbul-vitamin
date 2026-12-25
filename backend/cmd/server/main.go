@@ -241,6 +241,7 @@ func setupRoutes(app *fiber.App, cfg *config.Config, db interface{}, arasSvc *ar
 	api.Get("/products", productHandler.List)
 	api.Get("/products/featured", productHandler.Featured)
 	api.Get("/products/lookup/barcode", productHandler.LookupBarcode)
+	api.Get("/products/sitemap", productHandler.Sitemap)
 	api.Get("/products/:slug", productHandler.GetBySlug)
 
 	// Categories (public)
@@ -427,6 +428,7 @@ func setupRoutes(app *fiber.App, cfg *config.Config, db interface{}, arasSvc *ar
 	admin.Get("/cancellations", operations, cancellationHandler.AdminList)
 	admin.Post("/cancellations/:id/approve", operations, cancellationHandler.Approve)
 	admin.Post("/cancellations/:id/reject", operations, cancellationHandler.Reject)
+	admin.Post("/cancellations/:id/refund", operations, cancellationHandler.CompleteRefund)
 
 	// Admin - Campaigns
 	admin.Get("/campaigns", campaignHandler.AdminList)

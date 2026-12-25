@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import type { Brand } from "@/types";
-import { fetchAPI } from "@/lib/fetch-api";
+import { fetchAllBrands } from "@/lib/fetch-api";
 import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import Breadcrumb from "@/components/layout/Breadcrumb";
@@ -10,19 +10,18 @@ import Breadcrumb from "@/components/layout/Breadcrumb";
 export const metadata: Metadata = {
   title: "Markalar",
   description:
-    "İstanbul Vitamin'de bulunan tum dermokozmetik markalari. A'dan Z'ye marka listesi.",
+    "İstanbul Vitamin'de bulunan tüm dermokozmetik markaları. A'dan Z'ye marka listesi.",
+  alternates: { canonical: "/markalar" },
 };
 
 export default async function MarkalarPage() {
-  const brands = await fetchAPI<Brand[]>("/brands?per_page=100").then(
-    (d) => d ?? []
-  );
+  const brands = (await fetchAllBrands()) ?? [];
 
   // Group by first letter A-Z
   const grouped: Record<string, Brand[]> = {};
   for (const brand of brands) {
-    const firstLetter = brand.name.charAt(0).toUpperCase();
-    const key = /[A-Z]/.test(firstLetter) ? firstLetter : "#";
+    const firstLetter = brand.name.charAt(0).toLocaleUpperCase("tr");
+    const key = /\p{L}/u.test(firstLetter) ? firstLetter : "#";
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(brand);
   }
@@ -48,7 +47,7 @@ export default async function MarkalarPage() {
           {brands.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16">
               <p className="text-text-secondary text-lg">
-                Henuz marka bulunmuyor.
+                Henüz marka bulunmuyor.
               </p>
             </div>
           ) : (

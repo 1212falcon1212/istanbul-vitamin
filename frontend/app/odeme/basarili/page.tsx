@@ -1,5 +1,6 @@
 "use client";
 
+import { useCart } from "@/lib/cart";
 import { useSettings } from "@/lib/settings";
 import { readConsent, trackPaidPurchase } from "@/lib/marketing";
 import { useEffect, use } from "react";
@@ -15,6 +16,13 @@ interface BasariliPageProps {
 export default function BasariliPage({ searchParams }: BasariliPageProps) {
   const sp = use(searchParams);
   const { settings } = useSettings();
+  const { refreshCart, removeCoupon } = useCart();
+
+  // Sipariş açıldı: sepet sunucuda boşaldı, ekrandaki sayaç ve kupon da sıfırlansın.
+  useEffect(() => {
+    removeCoupon();
+    void refreshCart();
+  }, [refreshCart, removeCoupon]);
   const orderNumber = typeof sp.order === "string" ? sp.order : "";
 
   useEffect(() => {

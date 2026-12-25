@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -54,6 +55,10 @@ func (h *PaymentHandler) StartPayment(c *fiber.Ctx) error {
 
 	result, err := h.service.StartPayment(req.OrderID, cardData)
 	if err != nil {
+		// Kart formu hiç açılmadı: stok ayrılı kalmasın, müşteri sepetiyle yeniden deneyebilsin.
+		if _, dbErr := services.NewOrderService(database.DB).AbandonCardOrder(owned.ID, "Kart ödemesi başlatılamadı", "system"); dbErr != nil {
+			log.Printf("[ödeme] sipariş kapatılamadı: id=%d err=%v", owned.ID, dbErr)
+		}
 		return utils.BadRequest(c, err.Error())
 	}
 

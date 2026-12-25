@@ -10,6 +10,7 @@ import (
 	"github.com/istanbulvitamin/backend/internal/integrations/aras"
 	"github.com/istanbulvitamin/backend/internal/integrations/bizimhesap"
 	"github.com/istanbulvitamin/backend/internal/models"
+	"github.com/istanbulvitamin/backend/internal/services"
 )
 
 // Start arka plan zamanlayıcısını başlatır ve periyodik işleri kaydeder.
@@ -26,6 +27,24 @@ func Start(bizimhesapCfg bizimhesap.ConfigProvider, arasSvc *aras.Service) (gocr
 	_, err = s.NewJob(
 		gocron.CronJob("0 3 * * *", false),
 		gocron.NewTask(cleanupGuestCarts),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 15 dk'da bir: 3D ekranında bırakılan kart siparişlerinin ayırdığı stoğu serbest bırak.
+	_, err = s.NewJob(
+		gocron.DurationJob(15*time.Minute),
+		gocron.NewTask(func() {
+			n, err := services.NewOrderService(database.DB).ExpireAbandonedCardOrders(time.Now())
+			if err != nil {
+				log.Printf("[siparis] ödenmeyen siparişler kapatılamadı: %v", err)
+			}
+			if n > 0 {
+				log.Printf("[siparis] %d ödenmeyen kart siparişi kapatıldı", n)
+			}
+		}),
+		gocron.WithSingletonMode(gocron.LimitModeReschedule),
 	)
 	if err != nil {
 		return nil, err
