@@ -26,6 +26,8 @@ const nextConfig: NextConfig = {
     // gelen gorsellerin optimize edilebilmesi icin sadece dev'de aciyoruz.
     dangerouslyAllowLocalIP: process.env.NODE_ENV !== "production",
     remotePatterns: [
+      { protocol: "https", hostname: "www.kozvit.com", pathname: "/images/**" },
+      { protocol: "https", hostname: "witcdn.dermoeczanem.com" },
       { hostname: "placehold.co" },
       { hostname: "cdn.myikas.com" },
       { hostname: "*.myikas.com" },
