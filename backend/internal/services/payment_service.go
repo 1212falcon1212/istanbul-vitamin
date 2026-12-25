@@ -368,7 +368,7 @@ type RefundResult struct {
 
 // RefundPayment PayTR /odeme/iade endpoint'ini çağırır.
 // referenceNo iadeyi iz sürebilmek için bizim ürettiğimiz benzersiz string (örn cancellation.id).
-// PayTR config tanımsızsa dev mode: sahte refund_id döner ve gerçek tahsilat iadesi yapılmaz.
+// PayTR bilgisi yoksa hata döner; sahte iade yalnızca canlı dışında PAYMENT_MOCK_ENABLED=true iken yapılır.
 func (s *PaymentService) RefundPayment(orderID uint64, amount float64, referenceNo string) (*RefundResult, error) {
 	if amount <= 0 {
 		return nil, errors.New("iade tutarı sıfırdan büyük olmalı")
@@ -383,11 +383,11 @@ func (s *PaymentService) RefundPayment(orderID uint64, amount float64, reference
 		return nil, err
 	}
 
-	if s.cfg.AppEnv == "production" && (merchantID == "" || merchantKey == "" || merchantSalt == "") {
-		return nil, errors.New("PayTR bilgileri eksik")
-	}
-	// Dev mode — PayTR creds yoksa veya order DEV-payment_id ile geldiyse fake refund.
-	if strings.TrimSpace(merchantID) == "" || strings.HasPrefix(order.PaymentID, "DEV-") {
+	missing := strings.TrimSpace(merchantID) == "" || strings.TrimSpace(merchantKey) == "" || strings.TrimSpace(merchantSalt) == ""
+	if missing || strings.HasPrefix(order.PaymentID, "DEV-") {
+		if s.cfg.AppEnv == "production" || os.Getenv("PAYMENT_MOCK_ENABLED") != "true" {
+			return nil, errors.New("PayTR bağlı değil ya da ödeme deneme kaydı; para iade edilmedi")
+		}
 		fakeID := fmt.Sprintf("DEV-REFUND-%d-%d", orderID, time.Now().Unix())
 		return &RefundResult{
 			Status:      "success",

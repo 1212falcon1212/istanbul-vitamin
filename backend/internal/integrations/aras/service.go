@@ -147,6 +147,9 @@ func (s *Service) CreateShipment(ctx context.Context, orderID uint64) error {
 	if order.Status != "pending" && order.ArasIntegrationCode != "" {
 		return ErrAlreadyShipped
 	}
+	if order.PaymentStatus != "paid" {
+		return errors.New("ödeme onaylanmadan kargo oluşturulamaz")
+	}
 	phone, err := NormalizePhoneTR(firstNonEmpty(order.ShippingPhone, order.BillingPhone))
 	if err != nil {
 		return err

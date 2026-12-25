@@ -421,3 +421,28 @@ func TestUnpaidCancellationOwesNothingUntilPaid(t *testing.T) {
 		t.Fatalf("kuyruk: %d %+v", n, rows)
 	}
 }
+
+// PayTR bağlı değilken iade "tamamlandı" görünmemeli; sahte iade yalnızca açıkça izin verilen deneme ortamında olur.
+func TestCardRefundNeedsPayTROrExplicitMock(t *testing.T) {
+	f := newOrderFixture(t)
+	for _, tc := range []struct{ name, env, mock, paymentID, want string }{
+		{"geliştirme, izin yok", "development", "false", "IVPLOCAL", "failed"},
+		{"canlı, izin açık kalmış", "production", "true", "DEV-1", "failed"},
+		{"deneme ortamı", "development", "true", "DEV-1", "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PAYMENT_MOCK_ENABLED", tc.mock)
+			o := f.order(f.user(), f.product(600, 20, 5), 1, "credit_card")
+			f.ok(f.db.Model(&o).Updates(map[string]any{"payment_status": "paid", "status": "cancelled", "payment_id": tc.paymentID}).Error)
+			amount := o.Total
+			c := models.OrderCancellation{OrderID: o.ID, Type: "cancel", Status: "completed", Reason: "other", RefundAmount: &amount, RefundStatus: "pending"}
+			f.ok(f.db.Create(&c).Error)
+			svc := NewCancellationService(f.db, NewOrderService(f.db), nil, NewPaymentService(f.db, &config.Config{AppEnv: tc.env}))
+			err := svc.CompleteRefund(1, c.ID)
+			f.ok(f.db.First(&c, c.ID).Error)
+			if c.RefundStatus != tc.want || (err == nil) != (tc.want == "completed") {
+				t.Fatalf("iade=%s hata=%v", c.RefundStatus, err)
+			}
+		})
+	}
+}
